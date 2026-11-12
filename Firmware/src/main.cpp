@@ -3,6 +3,7 @@
 #include "app/commands.h"
 #include "app/spectrometer_api.h"
 #include "app/bme280_api.h"
+#include "app/bno086_api.h"
 #include "app/led_status.h"
 #include "app/device_config.h"
 
@@ -35,6 +36,7 @@ void setup() {
   loadpref();
   initSpectrometer();
   initBme280();
+  initBno086(); // optional — safe no-op if no BNO086 is populated on this board
   ledStatusSetDetected(spectrometer_available);
 
   Serial.println(F("Ready"));

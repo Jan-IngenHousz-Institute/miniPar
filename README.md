@@ -114,6 +114,37 @@ Detected automatically at boot (I2C address `0x76` or `0x77`); all commands belo
     - Behavior depends on `bme_set_continuous`: one-shot mode (default) takes a fresh forced-mode reading every call; continuous mode waits for the first conversion only on the first call after being enabled, then returns the most recent free-running reading on every call after that.
     - `<count>` repeats the measurement that many times (omit, or `1`, for a single reading); each reading is printed as soon as it's taken. With `<count> > 1`: JSON response becomes an array of the single-reading objects; plain response is the single-reading CSV rows joined with `;` on one line.
 
+## BNO086 (optional 9-axis IMU orientation sensor)
+
+Detected automatically at boot (I2C address `0x4A`, or `0x4B` if the ADR pin is pulled high). **This is an optional component — the prototype PCB may or may not have it populated.** All commands below respond with `error:not_available` (plain) / `{"bno086":{"error":"not_available"}}` (JSON) if no BNO086 is fitted; none of them touch the underlying chip driver in that case, so sending a `bno_*` command to a board with no BNO086 is a harmless no-op, not a crash.
+
+On detection, four reports are enabled by default at 20 Hz: rotation vector (absolute orientation), accelerometer, gyroscope, and magnetometer. Linear acceleration and gravity are off by default (they're derivable from the other two) and can be enabled with `bno_set_report`.
+
+**Bus note:** the prototype PCB wires the BNO086 on the same I2C bus as the BME280/AS7341/AS7343 (`DEVICE_I2C_SDA_PIN`/`DEVICE_I2C_SCL_PIN`). The BNO08x chip family (080/085/086 alike) uses non-standard I2C clock-stretching that's documented to misbehave on some ESP32/ESP32-C3 silicon — Bosch/Adafruit recommend SPI for this chip on ESP32. A future hardware revision can route SPI instead: set `BNO086_USE_SPI` to `1` and fill in `BNO086_SPI_CS_PIN`/`BNO086_SPI_INT_PIN` in [`Firmware/include/app/device_config.h`](Firmware/include/app/device_config.h) — no other firmware changes are needed, `bno086_api.cpp` branches on that one define.
+
+* `bno_status`
+    - Response (plain): `rotation_vector=<0|1>,accelerometer=<0|1>,gyroscope=<0|1>,magnetometer=<0|1>,linear_acceleration=<0|1>,gravity=<0|1>,accel_cal=<0-3>,gyro_cal=<0-3>,mag_cal=<0-3>`
+    - Response (JSON): `{"bno086_status":{"available":true,"reports":{"rotation_vector":true,"accelerometer":true,"gyroscope":true,"magnetometer":true,"linear_acceleration":false,"gravity":false},"calibration_accuracy":{"accel":3,"gyro":3,"mag":2}}}`
+    - Calibration accuracy: `0`=unreliable, `1`=low, `2`=medium, `3`=high (per the chip's own continuous auto-calibration; reflects the most recent reading, not a fresh measurement).
+* `bno_get[,<count>]`
+    - Response (plain, CSV): `heading_deg,pitch_deg,roll_deg,accel_x,accel_y,accel_z,gyro_x,gyro_y,gyro_z,mag_x,mag_y,mag_z,linear_accel_x,linear_accel_y,linear_accel_z,gravity_x,gravity_y,gravity_z` — blank field for a report that hasn't produced a sample yet (e.g. a disabled report).
+    - Response (JSON): `{"bno086":{"orientation":{"quat_w":...,"quat_x":...,"quat_y":...,"quat_z":...,"accuracy_rad":...,"heading_deg":...,"pitch_deg":...,"roll_deg":...},"accel":{"x":...,"y":...,"z":...,"accuracy":0-3},"gyro":{...},"mag":{...},"linear_accel":{"x":...,"y":...,"z":...},"gravity":{"x":...,"y":...,"z":...}}}` — `null` for a field with no sample yet.
+    - Units: acceleration/gravity in m/s², angular rate in rad/s, magnetic field in µTesla, angles in degrees.
+    - Each call drains whatever the chip has queued since the last call and returns the latest known value per field — it does not block waiting for a fresh sample.
+    - `<count>` repeats the read that many times (omit, or `1`, for a single reading), same semantics as `spec`/`par`/`tph`.
+* `bno_set_report,<report>,<0|1>[,<interval_ms>]`
+    - `<report>`: `0`=rotation_vector, `1`=accelerometer, `2`=gyroscope, `3`=magnetometer, `4`=linear_acceleration, `5`=gravity.
+    - Example: `bno_set_report,4,1,20` enables linear acceleration at 20 ms (50 Hz).
+    - `<interval_ms>` defaults to `50` (20 Hz) when omitted.
+* `bno_tare[,<persist 0|1>]`
+    - Zeroes the current orientation as the new reference (based on the rotation vector). `persist=1` keeps the tare across a power cycle; default `0` does not.
+* `bno_clear_tare`
+    - Clears a previously set tare.
+* `bno_save_cal`
+    - Commits the chip's current dynamic calibration (accelerometer/gyroscope/magnetometer bias) to its own flash, so it survives a power cycle.
+* `bno_set_cal,<accel 0|1>,<gyro 0|1>,<mag 0|1>`
+    - Selects which subsystems participate in the chip's continuous auto-calibration. All three enabled by default on the chip.
+
 
 # Status LED (GPIO 10)
 

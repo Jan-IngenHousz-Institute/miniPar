@@ -4,6 +4,7 @@
 #include "app/debug_api.h"
 #include "app/spectrometer_api.h"
 #include "app/bme280_api.h"
+#include "app/bno086_api.h"
 #include "app/device_config.h"
 #include <esp_system.h>
 
@@ -344,6 +345,92 @@ static bool printRawBme280GetTph() {
     return false;
   }
   printRawBme280Reading(reading);
+  return true;
+}
+
+static const char *bno086ReportKeyRaw(Bno086Report report) {
+  switch (report) {
+  case Bno086Report::RotationVector:     return "rotation_vector";
+  case Bno086Report::Accelerometer:      return "accelerometer";
+  case Bno086Report::Gyroscope:          return "gyroscope";
+  case Bno086Report::Magnetometer:       return "magnetometer";
+  case Bno086Report::LinearAcceleration: return "linear_acceleration";
+  case Bno086Report::Gravity:            return "gravity";
+  }
+  return "unknown";
+}
+
+static void printRawBno086Status() {
+  if (!bno086.available()) {
+    Serial.print(F("error:not_available"));
+    return;
+  }
+  for (uint8_t i = 0; i < kBno086ReportCount; i++) {
+    Serial.print(bno086ReportKeyRaw(static_cast<Bno086Report>(i)));
+    Serial.print('=');
+    Serial.print(bno086.reportEnabled(static_cast<Bno086Report>(i)) ? 1 : 0);
+    Serial.print(',');
+  }
+  Serial.print(F("accel_cal="));
+  Serial.print(bno086.lastReading().accel_accuracy);
+  Serial.print(F(",gyro_cal="));
+  Serial.print(bno086.lastReading().gyro_accuracy);
+  Serial.print(F(",mag_cal="));
+  Serial.print(bno086.lastReading().mag_accuracy);
+}
+
+// Positional CSV, blank field for a report that has never produced a sample:
+// heading_deg,pitch_deg,roll_deg,accel_x,accel_y,accel_z,gyro_x,gyro_y,gyro_z,
+// mag_x,mag_y,mag_z,linear_accel_x,linear_accel_y,linear_accel_z,gravity_x,gravity_y,gravity_z
+static void printRawBno086Reading(const Bno086Reading &r) {
+  if (r.orientation_valid) Serial.print(r.heading_deg, 2);
+  Serial.print(',');
+  if (r.orientation_valid) Serial.print(r.pitch_deg, 2);
+  Serial.print(',');
+  if (r.orientation_valid) Serial.print(r.roll_deg, 2);
+  Serial.print(',');
+  if (r.accel_valid) Serial.print(r.accel_x, 4);
+  Serial.print(',');
+  if (r.accel_valid) Serial.print(r.accel_y, 4);
+  Serial.print(',');
+  if (r.accel_valid) Serial.print(r.accel_z, 4);
+  Serial.print(',');
+  if (r.gyro_valid) Serial.print(r.gyro_x, 4);
+  Serial.print(',');
+  if (r.gyro_valid) Serial.print(r.gyro_y, 4);
+  Serial.print(',');
+  if (r.gyro_valid) Serial.print(r.gyro_z, 4);
+  Serial.print(',');
+  if (r.mag_valid) Serial.print(r.mag_x, 4);
+  Serial.print(',');
+  if (r.mag_valid) Serial.print(r.mag_y, 4);
+  Serial.print(',');
+  if (r.mag_valid) Serial.print(r.mag_z, 4);
+  Serial.print(',');
+  if (r.linear_accel_valid) Serial.print(r.linear_accel_x, 4);
+  Serial.print(',');
+  if (r.linear_accel_valid) Serial.print(r.linear_accel_y, 4);
+  Serial.print(',');
+  if (r.linear_accel_valid) Serial.print(r.linear_accel_z, 4);
+  Serial.print(',');
+  if (r.gravity_valid) Serial.print(r.gravity_x, 4);
+  Serial.print(',');
+  if (r.gravity_valid) Serial.print(r.gravity_y, 4);
+  Serial.print(',');
+  if (r.gravity_valid) Serial.print(r.gravity_z, 4);
+}
+
+static bool printRawBno086GetReading() {
+  if (!bno086.available()) {
+    Serial.print(F("error:not_available"));
+    return false;
+  }
+  Bno086Reading reading;
+  if (!bno086ReadRaw(&reading)) {
+    Serial.print(F("error:read_failed"));
+    return false;
+  }
+  printRawBno086Reading(reading);
   return true;
 }
 
@@ -834,6 +921,125 @@ bool handleCommandText(const String &cmd, bool jsonMode) {
         printRawBme280GetTph();
       }
     });
+
+  } else if (cmd == "bno_status") {
+    if (jsonMode) {
+      cmd_bno086_status();
+    } else {
+      printRawBno086Status();
+    }
+
+  } else if (cmd == "bno_get" || cmd.startsWith("bno_get,")) {
+    printRepeated(parseRepeatCount(cmd), jsonMode, [&]() {
+      if (jsonMode) {
+        cmd_bno086_get_reading();
+      } else {
+        printRawBno086GetReading();
+      }
+    });
+
+  } else if (cmd.startsWith("bno_set_report")) {
+    // Format: bno_set_report,<report 0-5>,<0|1>[,<interval_ms>]
+    int firstComma = cmd.indexOf(',');
+    if (firstComma > 0) {
+      String rest = cmd.substring(firstComma + 1);
+      int secondComma = rest.indexOf(',');
+      if (secondComma > 0) {
+        String reportStr = rest.substring(0, secondComma);
+        String afterEnable = rest.substring(secondComma + 1);
+        int thirdComma = afterEnable.indexOf(',');
+        String enableStr = (thirdComma > 0) ? afterEnable.substring(0, thirdComma) : afterEnable;
+        String intervalStr = (thirdComma > 0) ? afterEnable.substring(thirdComma + 1) : String("50");
+        if (jsonMode) {
+          const char *argv[] = { reportStr.c_str(), enableStr.c_str(), intervalStr.c_str() };
+          cmd_bno086_set_report(3, argv);
+        } else if (!bno086.available()) {
+          Serial.print(F("error:not_available"));
+        } else if (bno086SetReportRaw(reportStr.toInt(), enableStr.toInt() != 0, (uint32_t)intervalStr.toInt())) {
+          Serial.print(bno086ReportKeyRaw(static_cast<Bno086Report>(reportStr.toInt())));
+          Serial.print(',');
+          Serial.print(enableStr.toInt() != 0 ? 1 : 0);
+        } else {
+          Serial.print(F("error:set_failed"));
+        }
+      } else {
+        if (jsonMode) Serial.print(F("{\"bno086\":{\"error\":\"missing_args\"}}"));
+        else Serial.print(F("error:missing_args"));
+      }
+    } else {
+      if (jsonMode) Serial.print(F("{\"bno086\":{\"error\":\"missing_args\"}}"));
+      else Serial.print(F("error:missing_args"));
+    }
+
+  } else if (cmd.startsWith("bno_tare")) {
+    int comma = cmd.indexOf(',');
+    const char *arg = (comma > 0) ? cmd.c_str() + comma + 1 : "";
+    if (jsonMode) {
+      const char *argv[] = { arg };
+      cmd_bno086_tare(comma > 0 ? 1 : 0, argv);
+    } else if (!bno086.available()) {
+      Serial.print(F("error:not_available"));
+    } else if (bno086TareRaw(comma > 0 && atoi(arg) != 0)) {
+      Serial.print(F("ok"));
+    } else {
+      Serial.print(F("error:tare_failed"));
+    }
+
+  } else if (cmd == "bno_clear_tare") {
+    if (jsonMode) {
+      cmd_bno086_clear_tare();
+    } else if (!bno086.available()) {
+      Serial.print(F("error:not_available"));
+    } else if (bno086ClearTareRaw()) {
+      Serial.print(F("ok"));
+    } else {
+      Serial.print(F("error:clear_tare_failed"));
+    }
+
+  } else if (cmd == "bno_save_cal") {
+    if (jsonMode) {
+      cmd_bno086_save_calibration();
+    } else if (!bno086.available()) {
+      Serial.print(F("error:not_available"));
+    } else if (bno086SaveCalibrationRaw()) {
+      Serial.print(F("ok"));
+    } else {
+      Serial.print(F("error:save_calibration_failed"));
+    }
+
+  } else if (cmd.startsWith("bno_set_cal")) {
+    // Format: bno_set_cal,<accel 0|1>,<gyro 0|1>,<mag 0|1>
+    int firstComma = cmd.indexOf(',');
+    if (firstComma > 0) {
+      String rest = cmd.substring(firstComma + 1);
+      int c2 = rest.indexOf(',');
+      int c3 = (c2 > 0) ? rest.indexOf(',', c2 + 1) : -1;
+      if (c2 > 0 && c3 > 0) {
+        String accelStr = rest.substring(0, c2);
+        String gyroStr = rest.substring(c2 + 1, c3);
+        String magStr = rest.substring(c3 + 1);
+        if (jsonMode) {
+          const char *argv[] = { accelStr.c_str(), gyroStr.c_str(), magStr.c_str() };
+          cmd_bno086_set_cal(3, argv);
+        } else if (!bno086.available()) {
+          Serial.print(F("error:not_available"));
+        } else if (bno086SetCalRaw(accelStr.toInt() != 0, gyroStr.toInt() != 0, magStr.toInt() != 0)) {
+          Serial.print(accelStr.toInt() != 0 ? 1 : 0);
+          Serial.print(',');
+          Serial.print(gyroStr.toInt() != 0 ? 1 : 0);
+          Serial.print(',');
+          Serial.print(magStr.toInt() != 0 ? 1 : 0);
+        } else {
+          Serial.print(F("error:set_cal_failed"));
+        }
+      } else {
+        if (jsonMode) Serial.print(F("{\"bno086\":{\"error\":\"missing_args\"}}"));
+        else Serial.print(F("error:missing_args"));
+      }
+    } else {
+      if (jsonMode) Serial.print(F("{\"bno086\":{\"error\":\"missing_args\"}}"));
+      else Serial.print(F("error:missing_args"));
+    }
 
   } else if (cmd.startsWith("delay_ms")) {
     int comma = cmd.indexOf(',');
