@@ -116,11 +116,13 @@ Detected automatically at boot (I2C address `0x76` or `0x77`); all commands belo
 
 ## BNO086 (optional 9-axis IMU orientation sensor)
 
-Detected automatically at boot (I2C address `0x4A`, or `0x4B` if the ADR pin is pulled high). **This is an optional component — the prototype PCB may or may not have it populated.** All commands below respond with `error:not_available` (plain) / `{"bno086":{"error":"not_available"}}` (JSON) if no BNO086 is fitted; none of them touch the underlying chip driver in that case, so sending a `bno_*` command to a board with no BNO086 is a harmless no-op, not a crash.
+Detected automatically at boot (over SPI on PCB rev 1.3; see the bus note below). **This is an optional component — the prototype PCB may or may not have it populated.** All commands below respond with `error:not_available` (plain) / `{"bno086":{"error":"not_available"}}` (JSON) if no BNO086 is fitted; none of them touch the underlying chip driver in that case, so sending a `bno_*` command to a board with no BNO086 is a harmless no-op, not a crash.
 
 On detection, four reports are enabled by default at 20 Hz: rotation vector (absolute orientation), accelerometer, gyroscope, and magnetometer. Linear acceleration and gravity are off by default (they're derivable from the other two) and can be enabled with `bno_set_report`.
 
-**Bus note:** the prototype PCB wires the BNO086 on the same I2C bus as the BME280/AS7341/AS7343 (`DEVICE_I2C_SDA_PIN`/`DEVICE_I2C_SCL_PIN`). The BNO08x chip family (080/085/086 alike) uses non-standard I2C clock-stretching that's documented to misbehave on some ESP32/ESP32-C3 silicon — Bosch/Adafruit recommend SPI for this chip on ESP32. A future hardware revision can route SPI instead: set `BNO086_USE_SPI` to `1` and fill in `BNO086_SPI_CS_PIN`/`BNO086_SPI_INT_PIN` in [`Firmware/include/app/device_config.h`](Firmware/include/app/device_config.h) — no other firmware changes are needed, `bno086_api.cpp` branches on that one define.
+**Bus note:** PCB rev 1.3 wires the BNO086 on SPI, and the firmware defaults to it (`BNO086_USE_SPI 1` in [`Firmware/include/app/device_config.h`](Firmware/include/app/device_config.h)). Pins: SCK GPIO7, MISO GPIO5, MOSI GPIO6, CS GPIO8, INT GPIO21, PS0/WAKE GPIO2 (PS1 tied to 3V3). The firmware holds PS0/WAKE high so the chip comes up in SPI mode, and pulses it low to request a transfer. BNO NRST is not connected to the ESP (only to jumper JP3), so the firmware can't hardware-reset the chip.
+
+For older boards with the BNO086 on the shared I2C bus (`DEVICE_I2C_SDA_PIN`/`DEVICE_I2C_SCL_PIN`), set `BNO086_USE_SPI` to `0`; the driver then uses I2C address `BNO086_I2C_ADDRESS` (`0x4A` with SA0 low, `0x4B` with SA0 high; default `0x4B`). `bno086_api.cpp` branches on that one define, so no other firmware change is needed.
 
 * `bno_status`
     - Response (plain): `rotation_vector=<0|1>,accelerometer=<0|1>,gyroscope=<0|1>,magnetometer=<0|1>,linear_acceleration=<0|1>,gravity=<0|1>,accel_cal=<0-3>,gyro_cal=<0-3>,mag_cal=<0-3>`
