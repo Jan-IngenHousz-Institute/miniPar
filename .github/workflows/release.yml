@@ -35,7 +35,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26"
+          node-version: ">=26.13.0 <27"
 
       - name: Install release tooling
         run: npm ci --ignore-scripts
@@ -137,7 +137,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "26"
+          node-version: ">=26.13.0 <27"
 
       - name: Install release tooling
         run: npm ci --ignore-scripts
@@ -184,8 +184,9 @@ jobs:
           else
             ID="${RELEASES%% *}"
             gh release upload "${TAG}" "${ASSETS[@]}" --repo "${REPO}" --clobber
+            # A failed upload can leave a "starter" asset; it must not slip through.
             NAMES=$(gh api --paginate "repos/${REPO}/releases/${ID}/assets?per_page=100" \
-              --jq '.[] | select(.state == "uploaded") | .name' | sort | paste -sd ' ')
+              --jq '.[] | if .state == "uploaded" then .name else "\(.name):\(.state)" end' | sort | paste -sd ' ')
             if [[ "${NAMES}" != "${EXPECTED}" ]]; then
               echo "::error::Draft ${TAG} holds '${NAMES}', expected '${EXPECTED}'; remove the extra files and rerun"
               exit 1
