@@ -56,7 +56,7 @@ jobs:
           if [[ -n "${VERSION}" ]]; then
             MODE=release
           else
-            TAG=$(git tag --points-at HEAD --list 'v[0-9]*' | sort -V | tail -n 1)
+            TAG=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
             # v1.7.0 marks firmware 1.07, built before this pipeline; it has no release.
             if [[ -n "${TAG}" && "${TAG}" != "v1.7.0" ]]; then
               ERR=$(mktemp)
@@ -80,6 +80,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.mode != 'none'
     runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Checkout main
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -106,9 +108,10 @@ jobs:
           python3 tools/verify_release_assets.py dist "${VERSION}"
 
       - name: Upload release assets
+        id: upload
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: release-assets
+          name: release-assets-attempt-${{ github.run_attempt }}
           path: dist/
           if-no-files-found: error
           retention-days: 90
@@ -142,44 +145,52 @@ jobs:
       - name: Download release assets
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: release-assets
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: release-assets
+          merge-multiple: true
 
       - name: Verify release assets
         run: python3 tools/verify_release_assets.py release-assets "${VERSION}"
 
-      - name: Publish with semantic-release
-        if: needs.plan.outputs.mode == 'release'
+      # An earlier attempt (or "Re-run failed jobs") may already have pushed the
+      # tag: then finish that release in place instead of running semantic-release.
+      - name: Publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          # The assets embed VERSION; semantic-release must cut the same one.
-          test "$(node tools/next_release.mjs)" = "${VERSION}"
-          npx --no-install semantic-release
+          if [[ "$(git tag --points-at HEAD --list "${TAG}")" != "${TAG}" ]]; then
+            # The assets embed VERSION; semantic-release must cut the same one.
+            test "$(node tools/next_release.mjs)" = "${VERSION}"
+            # tools/release-guard.mjs re-checks after semantic-release fetches remote tags.
+            EXPECTED_VERSION="${VERSION}" EXPECTED_SHA="$(git rev-parse HEAD)" npx --no-install semantic-release
+            exit 0
+          fi
 
-      # Finishes a draft in place, or creates the release when none exists.
-      # A published release never reaches this step (plan reports none).
-      - name: Resume an unpublished release
-        if: needs.plan.outputs.mode == 'recover'
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse "${TAG}^{commit}")" = "$(git rev-parse HEAD)"
           ASSETS=(release-assets/manifest.json "release-assets/minipar-fw-${TAG}.bin"
             release-assets/bootloader.bin release-assets/partitions.bin release-assets/boot_app0.bin)
+          EXPECTED=$(printf '%s\n' "${ASSETS[@]##*/}" | sort | paste -sd ' ')
           RELEASES=$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
             --jq '.[] | select(.tag_name == env.TAG) | "\(.id) \(.draft)"')
           if [[ -z "${RELEASES}" ]]; then
             gh release create "${TAG}" "${ASSETS[@]}" --repo "${REPO}" --verify-tag \
               --title "MiniPAR firmware ${TAG}" --generate-notes
-          elif [[ "$(wc -l <<<"${RELEASES}")" -eq 1 && "${RELEASES#* }" == "true" ]]; then
-            gh release upload "${TAG}" "${ASSETS[@]}" --repo "${REPO}" --clobber
-            gh api -X PATCH "repos/${REPO}/releases/${RELEASES%% *}" -F draft=false >/dev/null
-          else
-            echo "::error::Unexpected releases for ${TAG}: ${RELEASES}"
+          elif [[ "$(wc -l <<<"${RELEASES}")" -ne 1 ]]; then
+            echo "::error::Several releases for ${TAG}: ${RELEASES}"
             exit 1
+          elif [[ "${RELEASES#* }" == "false" ]]; then
+            echo "${TAG} is already published."
+          else
+            ID="${RELEASES%% *}"
+            gh release upload "${TAG}" "${ASSETS[@]}" --repo "${REPO}" --clobber
+            NAMES=$(gh api --paginate "repos/${REPO}/releases/${ID}/assets?per_page=100" \
+              --jq '.[] | select(.state == "uploaded") | .name' | sort | paste -sd ' ')
+            if [[ "${NAMES}" != "${EXPECTED}" ]]; then
+              echo "::error::Draft ${TAG} holds '${NAMES}', expected '${EXPECTED}'; remove the extra files and rerun"
+              exit 1
+            fi
+            gh api -X PATCH "repos/${REPO}/releases/${ID}" -F draft=false >/dev/null
           fi
 
       - name: Confirm the published release
