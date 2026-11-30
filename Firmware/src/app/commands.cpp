@@ -476,7 +476,7 @@ static bool serial_string_init() {
 
   Serial.print("{\"device_name\":\"" DEVICE_PRODUCT_NAME "\",\"device_version\":\"" DEVICE_VERSION "\",\"device_id\":\"");
   Serial.print(mac_str);
-  Serial.print("\",\"device_battery\":\"NaN\",\"device_firmware\":" DEVICE_FIRMWARE_VERSION_STR ",\"sample\":[{\"protocol_id\":\"NaN\",\"set\":[");
+  Serial.print("\",\"device_battery\":\"NaN\",\"device_firmware\":\"" DEVICE_FIRMWARE_VERSION_STR "\",\"sample\":[{\"protocol_id\":\"NaN\",\"set\":[");
   return true;
 }
 

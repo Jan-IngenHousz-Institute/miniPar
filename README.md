@@ -10,10 +10,10 @@
 Commands are sent as plain text terminated with `\n`. JSON mode is also supported — send a valid JSON object and the device will respond in JSON.
 
 * `hello`
-    - Response: `MiniPAR,1.1,1.07` (plain: product, hardware version, firmware version) / `{"device":"MiniPAR","version":"1.1","mac":"58:CF:79:12:34:56"}` (JSON, inside a protocol frame)
+    - Response: `MiniPAR,1.1,1.7.1` (plain: product, hardware version, firmware version) / `{"device":"MiniPAR","version":"1.1","mac":"58:CF:79:12:34:56"}` (JSON, inside a protocol frame; `version` is the hardware version, the JSON form does not report firmware)
     - Since firmware 1.07 the JSON form carries `mac`: the ESP32 eFuse MAC, uppercase, colon-separated, byte zero first. The plain form is unchanged, so tools that split it on commas keep working.
 * `{"command":"INFO"}` (or `info` in plain mode)
-    - Identity for openJII (generic-device contract, firmware 1.07+), one line in both modes: `{"status":"success","data":{"device_name":"NoName","device_type":"minipar","device_id":"58:CF:79:12:34:56","firmware_version":"1.07"}}`
+    - Identity for openJII (generic-device contract, firmware 1.07+), one line in both modes: `{"status":"success","data":{"device_name":"NoName","device_type":"minipar","device_id":"58:CF:79:12:34:56","firmware_version":"1.7.1"}}`
     - `device_name` is the name saved with `set_name`; `device_id` is the same MAC as `hello`'s `mac`. openJII registers a MiniPAR by family plus this MAC, in the same form the Ambit reports.
 * `reboot`
     - Restarts the device. Prints boot info ending with `Ready`.
@@ -144,12 +144,16 @@ Saturation is checked automatically on every spectrometer read (`spec`, `spec_ra
 
 # Building and releasing firmware
 
-`tools/build_release_assets.sh` builds the PlatformIO environment and puts flashable assets in `dist/`: `minipar-fw-v<version>.bin` (application, 0x10000), `bootloader.bin` (0x0), `partitions.bin` (0x8000), `boot_app0.bin` (0xe000) and `manifest.json` with offsets and SHA-256 hashes. The version comes from `DEVICE_FIRMWARE_VERSION_STR` in `Firmware/include/app/device_config.h`, the value `hello` and INFO report.
+`tools/build_release_assets.sh` builds the PlatformIO environment and puts flashable assets in `dist/`: `minipar-fw-v<version>.bin` (application, 0x10000), `bootloader.bin` (0x0), `partitions.bin` (0x8000), `boot_app0.bin` (0xe000) and `manifest.json` with offsets and SHA-256 hashes.
 
-* **Every PR and push to `main`** that touches the firmware runs `.github/workflows/firmware.yml` and uploads `dist/` as an artifact.
-* **A release:** bump `DEVICE_FIRMWARE_VERSION_STR`, merge, then push the tag `v<version>` (for example `v1.07`) on `main`. `.github/workflows/release.yml` refuses a tag that differs from the source version or is not on `main`, builds it and creates a **draft** release with the assets. Publish the draft after checking the build on a device. openJII lists the published releases of this repository as MiniPAR firmware once its `FIRMWARE_REPO_MINIPAR` setting names it.
+The firmware version is semver and nobody edits it by hand. `Firmware/tools/version.py` injects it at build time, and it is what plain `hello`, INFO and the measurement frame's `device_firmware` report. Releases are cut by [semantic-release](https://semantic-release.gitbook.io/) from the commit history, the same way as the Ambit and Ambyte firmware. Firmware 1.07 corresponds to v1.7.0. Until 1.07 `device_firmware` was a bare JSON number (`1.07`); from 1.7.1 it is a string (`"1.7.1"`).
 
-Local build: `PIO="uvx --from platformio pio" tools/build_release_assets.sh`.
+* **PR titles are [Conventional Commits](https://www.conventionalcommits.org/)**, for example `fix(firmware): debounce the button`. PRs merge by squash only, must be up to date with `main`, and become one commit with the PR title as subject and the PR body as message. The title decides the release: `feat` gives a minor release, `fix`, `perf` and `revert` a patch, `feat!:` or a `BREAKING CHANGE:` line in the PR body a major. `docs`, `chore`, `ci`, `build`, `refactor`, `style` and `test` do not release. Do not edit the commit message in the merge dialog: the build was made for the title and body as they are.
+* **Every PR** runs `.github/workflows/pr.yml` with a read-only token: the `Validate PR title` check, then `Build firmware`, which previews the version merging would publish (shown in the run summary), builds with that version and uploads `dist/` as an artifact for testing. Editing the title or body reruns it.
+* **Merging to `main`** runs `.github/workflows/release.yml`. When the merged commits call for a release and something under `Firmware/` or `tools/build_release_assets.sh` changed since the last tag, it builds the merged commit with that version, checks the assets (`tools/verify_release_assets.py`: file set, flash layout, sizes, hashes, embedded version) and publishes them as GitHub release `v<version>`. A case, PCB or notebook change does not publish an identical binary on its own; it is included in the next firmware release. If publishing fails after the tag was pushed, use **Re-run failed jobs** on that run; if the run is gone, start *Release firmware* by hand with `resume_tag` set to the tag, while that commit is still the head of `main`. Either finishes the draft or creates the missing release; it never deletes or overwrites one. A by-hand run rebuilds the firmware, and builds are not byte-identical, so a draft that already holds files from the failed run is refused: delete those draft files first.
+* openJII lists the published releases of this repository as MiniPAR firmware (backend setting `FIRMWARE_REPO_MINIPAR`).
+
+Local build: `PIO="uvx --from platformio pio" tools/build_release_assets.sh`. Without an argument the version is `git describe`, for example `1.7.1-2-gabc1234-dirty`, or `0.0.0-dev` without tags.
 
 
 FW Design (L. Grabowski, L. Caracciolo),
