@@ -14,6 +14,8 @@ FLASH_LAYOUT = [
     ("boot_app0.bin", "0xe000"),
     ("minipar-fw-v{version}.bin", "0x10000"),
 ]
+# PR builds add their release preview; it is never uploaded to a release.
+OPTIONAL_FILES = {"release-preview.md"}
 
 
 def fail(message):
@@ -24,18 +26,20 @@ def fail(message):
 def main(directory, version):
     root = Path(directory)
     app = f"minipar-fw-v{version}.bin"
+    expected = [(name.format(version=version), offset) for name, offset in FLASH_LAYOUT]
 
-    apps = sorted(p.name for p in root.glob("minipar-fw-v*.bin"))
-    if apps != [app]:
-        fail(f"expected exactly {app}, found {apps}; the PR build previewed another version")
+    files = {p.name for p in root.iterdir()} - OPTIONAL_FILES
+    wanted = {name for name, _ in expected} | {"manifest.json"}
+    if files != wanted:
+        fail(f"files {sorted(files)} are not {sorted(wanted)}")
 
     manifest = json.loads((root / "manifest.json").read_text())
-    if manifest.get("version") != version:
-        fail(f"manifest version {manifest.get('version')!r} is not {version!r}")
-    if manifest.get("ota", {}).get("file") != app:
-        fail(f"manifest ota file is {manifest.get('ota')!r}")
+    for key, value in (("name", "minipar"), ("chip", "esp32c3"), ("version", version)):
+        if manifest.get(key) != value:
+            fail(f"manifest {key} is {manifest.get(key)!r}, expected {value!r}")
+    if manifest.get("ota") != {"file": app}:
+        fail(f"manifest ota is {manifest.get('ota')!r}")
 
-    expected = [(name.format(version=version), offset) for name, offset in FLASH_LAYOUT]
     actual = [(entry["file"], entry["offset"]) for entry in manifest.get("flash", [])]
     if actual != expected:
         fail(f"flash layout {actual} is not {expected}")

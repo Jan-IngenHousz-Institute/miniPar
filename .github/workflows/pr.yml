@@ -38,8 +38,8 @@ jobs:
       - name: Install release tooling
         run: npm ci --ignore-scripts
 
-      # The ruleset requires the PR to be up to date with main, so the squash
-      # commit main gets has this tree and this title and body as its message.
+      # The squash commit main gets: this tree (the ruleset requires the PR to
+      # be up to date) with the PR title and body as its message.
       - name: Compute release preview
         id: preview
         env:
@@ -95,14 +95,14 @@ jobs:
           VERSION: ${{ steps.preview.outputs.version }}
         run: |
           tools/build_release_assets.sh "${VERSION}"
+          python3 tools/verify_release_assets.py dist "${VERSION}"
           cp release-preview.md dist/release-preview.md
 
-      # release.yml publishes this artifact when the PR merges, so the binary
-      # on the release is the one this check built.
+      # For flashing and testing the PR; release.yml rebuilds the merged commit.
       - name: Upload firmware candidate
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: firmware-${{ github.event.pull_request.head.sha }}
+          name: minipar-firmware-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
           path: dist/
           if-no-files-found: error
           retention-days: 30
