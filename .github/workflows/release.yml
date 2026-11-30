@@ -9,6 +9,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      resume_tag:
+        description: "Finish the release of this tag (vX.Y.Z on main's head) after a failed publish"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -40,14 +45,15 @@ jobs:
       - name: Install release tooling
         run: npm ci --ignore-scripts
 
-      # semantic-release pushes the tag before it uploads the assets. If that
-      # upload failed, HEAD carries a tag without a published release and a
-      # rerun resumes it ("recover") instead of finding nothing to release.
+      # semantic-release pushes the tag before it uploads the assets. "Re-run
+      # failed jobs" resumes such a release in the publish job; once that run is
+      # gone, a dispatch naming the tag in resume_tag does ("recover").
       - name: Determine release
         id: plan
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
+          RESUME_TAG: ${{ inputs.resume_tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -55,20 +61,25 @@ jobs:
           VERSION=$(node tools/next_release.mjs)
           if [[ -n "${VERSION}" ]]; then
             MODE=release
-          else
-            TAG=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
-            # v1.7.0 marks firmware 1.07, built before this pipeline; it has no release.
-            if [[ -n "${TAG}" && "${TAG}" != "v1.7.0" ]]; then
-              ERR=$(mktemp)
-              if gh api "repos/${REPO}/releases/tags/${TAG}" --jq .tag_name >/dev/null 2>"${ERR}"; then
-                echo "${TAG} is already published."
-              elif grep -q "HTTP 404" "${ERR}"; then
-                MODE=recover
-                VERSION="${TAG#v}"
-              else
-                cat "${ERR}" >&2
-                exit 1
-              fi
+          elif [[ -n "${RESUME_TAG:-}" ]]; then
+            N='(0|[1-9][0-9]*)'
+            if ! [[ "${RESUME_TAG}" =~ ^v${N}\.${N}\.${N}$ ]]; then
+              echo "::error::resume_tag must be a stable vX.Y.Z tag"
+              exit 1
+            fi
+            if [[ "$(git tag --points-at HEAD --list "${RESUME_TAG}")" != "${RESUME_TAG}" ]]; then
+              echo "::error::${RESUME_TAG} is not on main's head"
+              exit 1
+            fi
+            ERR=$(mktemp)
+            if gh api "repos/${REPO}/releases/tags/${RESUME_TAG}" --jq .tag_name >/dev/null 2>"${ERR}"; then
+              echo "${RESUME_TAG} is already published."
+            elif grep -q "HTTP 404" "${ERR}"; then
+              MODE=recover
+              VERSION="${RESUME_TAG#v}"
+            else
+              cat "${ERR}" >&2
+              exit 1
             fi
           fi
           echo "mode=${MODE}" >> "${GITHUB_OUTPUT}"
@@ -152,47 +163,22 @@ jobs:
       - name: Verify release assets
         run: python3 tools/verify_release_assets.py release-assets "${VERSION}"
 
-      # An earlier attempt (or "Re-run failed jobs") may already have pushed the
-      # tag: then finish that release in place instead of running semantic-release.
+      # On "Re-run failed jobs" (or a resume_tag dispatch) the tag is already
+      # on HEAD: finish that release in place instead of running semantic-release.
       - name: Publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$(git tag --points-at HEAD --list "${TAG}")" != "${TAG}" ]]; then
-            # The assets embed VERSION; semantic-release must cut the same one.
-            test "$(node tools/next_release.mjs)" = "${VERSION}"
-            # tools/release-guard.mjs re-checks after semantic-release fetches remote tags.
-            EXPECTED_VERSION="${VERSION}" EXPECTED_SHA="$(git rev-parse HEAD)" npx --no-install semantic-release
+          if [[ "$(git tag --points-at HEAD --list "${TAG}")" == "${TAG}" ]]; then
+            tools/resume_release.sh "${TAG}" release-assets
             exit 0
           fi
-
-          ASSETS=(release-assets/manifest.json "release-assets/minipar-fw-${TAG}.bin"
-            release-assets/bootloader.bin release-assets/partitions.bin release-assets/boot_app0.bin)
-          EXPECTED=$(printf '%s\n' "${ASSETS[@]##*/}" | sort | paste -sd ' ')
-          RELEASES=$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
-            --jq '.[] | select(.tag_name == env.TAG) | "\(.id) \(.draft)"')
-          if [[ -z "${RELEASES}" ]]; then
-            gh release create "${TAG}" "${ASSETS[@]}" --repo "${REPO}" --verify-tag \
-              --title "MiniPAR firmware ${TAG}" --generate-notes
-          elif [[ "$(wc -l <<<"${RELEASES}")" -ne 1 ]]; then
-            echo "::error::Several releases for ${TAG}: ${RELEASES}"
-            exit 1
-          elif [[ "${RELEASES#* }" == "false" ]]; then
-            echo "${TAG} is already published."
-          else
-            ID="${RELEASES%% *}"
-            gh release upload "${TAG}" "${ASSETS[@]}" --repo "${REPO}" --clobber
-            # A failed upload can leave a "starter" asset; it must not slip through.
-            NAMES=$(gh api --paginate "repos/${REPO}/releases/${ID}/assets?per_page=100" \
-              --jq '.[] | if .state == "uploaded" then .name else "\(.name):\(.state)" end' | sort | paste -sd ' ')
-            if [[ "${NAMES}" != "${EXPECTED}" ]]; then
-              echo "::error::Draft ${TAG} holds '${NAMES}', expected '${EXPECTED}'; remove the extra files and rerun"
-              exit 1
-            fi
-            gh api -X PATCH "repos/${REPO}/releases/${ID}" -F draft=false >/dev/null
-          fi
+          # The assets embed VERSION; semantic-release must cut the same one.
+          test "$(node tools/next_release.mjs)" = "${VERSION}"
+          # tools/release-guard.mjs re-checks after semantic-release fetches remote tags.
+          EXPECTED_VERSION="${VERSION}" EXPECTED_SHA="$(git rev-parse HEAD)" npx --no-install semantic-release
 
       - name: Confirm the published release
         shell: bash
