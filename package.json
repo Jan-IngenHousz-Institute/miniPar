@@ -1,0 +1,15 @@
+{
+  "name": "minipar-release-automation",
+  "private": true,
+  "version": "0.0.0",
+  "description": "semantic-release tooling for MiniPAR firmware releases",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Jan-IngenHousz-Institute/miniPar.git"
+  },
+  "devDependencies": {
+    "@semantic-release/github": "11.0.6",
+    "conventional-changelog-conventionalcommits": "8.0.0",
+    "semantic-release": "25.0.5"
+  }
+}

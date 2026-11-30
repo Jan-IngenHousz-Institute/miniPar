@@ -11,3 +11,5 @@ Firmware/.cache/
 new_calibration_miniPAR/data/*
 Scripts/data/*
 dist/
+node_modules/
+release-assets/

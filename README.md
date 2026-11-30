@@ -144,12 +144,16 @@ Saturation is checked automatically on every spectrometer read (`spec`, `spec_ra
 
 # Building and releasing firmware
 
-`tools/build_release_assets.sh` builds the PlatformIO environment and puts flashable assets in `dist/`: `minipar-fw-v<version>.bin` (application, 0x10000), `bootloader.bin` (0x0), `partitions.bin` (0x8000), `boot_app0.bin` (0xe000) and `manifest.json` with offsets and SHA-256 hashes. The version comes from `DEVICE_FIRMWARE_VERSION_STR` in `Firmware/include/app/device_config.h`, the value `hello` and INFO report.
+`tools/build_release_assets.sh` builds the PlatformIO environment and puts flashable assets in `dist/`: `minipar-fw-v<version>.bin` (application, 0x10000), `bootloader.bin` (0x0), `partitions.bin` (0x8000), `boot_app0.bin` (0xe000) and `manifest.json` with offsets and SHA-256 hashes.
 
-* **Every PR and push to `main`** that touches the firmware runs `.github/workflows/firmware.yml` and uploads `dist/` as an artifact.
-* **A release:** bump `DEVICE_FIRMWARE_VERSION_STR`, merge, then push the tag `v<version>` (for example `v1.07`) on `main`. `.github/workflows/release.yml` refuses a tag that differs from the source version or is not on `main`, builds it and creates a **draft** release with the assets. Publish the draft after checking the build on a device. openJII lists the published releases of this repository as MiniPAR firmware once its `FIRMWARE_REPO_MINIPAR` setting names it.
+The firmware version is semver and nobody edits it by hand. `Firmware/tools/version.py` injects it at build time, and it is what `hello`, INFO and the measurement frame report. Releases are cut by [semantic-release](https://semantic-release.gitbook.io/) from the commit history, the same way as the Ambit and Ambyte firmware. Firmware 1.07 corresponds to v1.7.0.
 
-Local build: `PIO="uvx --from platformio pio" tools/build_release_assets.sh`.
+* **PR titles are [Conventional Commits](https://www.conventionalcommits.org/)**, for example `fix(firmware): debounce the button`. PRs merge by squash only, with the title as the commit message, so the title decides the release: `feat` gives a minor release, `fix`, `perf` and `revert` a patch, a `!` or `BREAKING CHANGE` a major. `docs`, `chore`, `ci`, `build`, `refactor`, `style` and `test` do not release.
+* **Every PR** runs `.github/workflows/pr.yml`: the `Validate PR title` check, then `Build firmware`, which previews the version merging would publish (shown in the run summary), builds with that version and uploads `dist/` as an artifact.
+* **Merging to `main`** runs `.github/workflows/release.yml`. When the merged commits call for a release and something under `Firmware/` changed since the last tag, it publishes that PR's build as GitHub release `v<version>`. A case, PCB or notebook change does not publish an identical binary on its own; it is included in the next firmware release.
+* openJII lists the published releases of this repository as MiniPAR firmware (backend setting `FIRMWARE_REPO_MINIPAR`).
+
+Local build: `PIO="uvx --from platformio pio" tools/build_release_assets.sh`. Without an argument the version is `git describe`, for example `1.7.1-2-gabc1234-dirty`.
 
 
 FW Design (L. Grabowski, L. Caracciolo),

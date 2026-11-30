@@ -1,17 +1,19 @@
 name: Release firmware
 
-# Push a tag v<version> on main, where <version> equals
-# DEVICE_FIRMWARE_VERSION_STR in Firmware/include/app/device_config.h
-# (for example v1.07). The workflow builds that commit and creates a DRAFT
-# GitHub release with the flash assets. A maintainer publishes the draft after
-# a hardware check; openJII lists only published releases of this repository
+# Every push to main asks semantic-release whether the conventional commits
+# since the last v* tag call for a release. If they do, it publishes the flash
+# assets the merged PR's "Build firmware" check built, under the new tag.
+# openJII lists published releases of this repository as MiniPAR firmware
 # (backend setting FIRMWARE_REPO_MINIPAR).
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
+  actions: read
+  pull-requests: read
 
 concurrency:
   group: firmware-release
@@ -19,54 +21,103 @@ concurrency:
 
 jobs:
   release:
-    name: Build and draft release
+    name: Release firmware
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout tag
+      - name: Checkout main
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Require the tag to be on main
-        run: |
-          git fetch origin main
-          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main
-
-      - name: Setup Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          python-version: "3.12"
+          node-version: "24"
 
-      - name: Install PlatformIO
-        run: |
-          python -m venv "${RUNNER_TEMP}/platformio"
-          "${RUNNER_TEMP}/platformio/bin/pip" install --disable-pip-version-check platformio==6.1.19
+      - name: Install release tooling
+        run: npm ci --ignore-scripts
 
-      - name: Build and assemble flash assets
+      - name: Determine next release
+        id: preview
         env:
-          PIO: ${{ runner.temp }}/platformio/bin/pio
-          TAG: ${{ github.ref_name }}
-        # The tag must name the version the firmware reports.
-        run: tools/build_release_assets.sh "${TAG#v}"
-
-      - name: Fail if the release already exists
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
-          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists" >&2
-            exit 1
+          set -euo pipefail
+          VERSION=$(tools/release_preview.sh)
+          if [[ -n "${VERSION}" ]]; then
+            echo "will-release=true" >> "${GITHUB_OUTPUT}"
+            echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "will-release=false" >> "${GITHUB_OUTPUT}"
+            echo "No firmware release is required." >> "${GITHUB_STEP_SUMMARY}"
           fi
 
-      - name: Create draft release
+      - name: Locate PR firmware artifact
+        id: artifact
+        if: steps.preview.outputs.will-release == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        shell: bash
         run: |
-          gh release create "${TAG}" dist/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --draft \
-            --verify-tag \
-            --title "MiniPAR firmware ${TAG}" \
-            --generate-notes
+          set -euo pipefail
+          # Ask the API which merged PR produced HEAD instead of parsing the
+          # subject: an edited squash subject can lose its "(#N)".
+          PR_NUMBER=$(gh api "repos/${REPO}/commits/$(git rev-parse HEAD)/pulls" \
+            --jq '[.[] | select(.merged_at != null) | .number] | first // empty')
+          if [[ -z "${PR_NUMBER}" ]]; then
+            echo "::error::HEAD was not merged from a PR; cannot locate a reviewed firmware build"
+            exit 1
+          fi
+          HEAD_SHA=$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json headRefOid -q .headRefOid)
+          ARTIFACT_NAME="firmware-${HEAD_SHA}"
+          RUN_ID=$(gh api "repos/${REPO}/actions/artifacts?name=${ARTIFACT_NAME}&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id // empty')
+          if [[ -z "${RUN_ID}" ]]; then
+            echo "::error::No live PR artifact named ${ARTIFACT_NAME}"
+            exit 1
+          fi
+          echo "name=${ARTIFACT_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "run-id=${RUN_ID}" >> "${GITHUB_OUTPUT}"
+
+      - name: Download PR firmware artifact
+        if: steps.preview.outputs.will-release == 'true'
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: release-assets
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.artifact.outputs.run-id }}
+
+      # The PR build embedded the version it previewed; a PR that merged after
+      # another release would carry a stale one.
+      - name: Verify release assets
+        if: steps.preview.outputs.will-release == 'true'
+        env:
+          VERSION: ${{ steps.preview.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for FILE in "minipar-fw-v${VERSION}.bin" bootloader.bin partitions.bin boot_app0.bin manifest.json; do
+            if [[ ! -f "release-assets/${FILE}" ]]; then
+              echo "::error::release-assets/${FILE} missing; re-run the PR's Build firmware check after updating the branch"
+              exit 1
+            fi
+          done
+          test "$(jq -r .version release-assets/manifest.json)" = "${VERSION}"
+          grep -aq "${VERSION}" "release-assets/minipar-fw-v${VERSION}.bin"
+
+      - name: Publish GitHub release
+        if: steps.preview.outputs.will-release == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx --no-install semantic-release
+
+      - name: Release summary
+        if: steps.preview.outputs.will-release == 'true'
+        env:
+          VERSION: ${{ steps.preview.outputs.version }}
+        run: echo "Published MiniPAR firmware v${VERSION} from the PR-built artifact." >> "${GITHUB_STEP_SUMMARY}"
