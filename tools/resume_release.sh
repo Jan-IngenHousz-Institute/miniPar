@@ -39,15 +39,16 @@ assets() {
 WANT=$(for FILE in "${FILES[@]}"; do echo "${FILE} uploaded $(digest "${FILE}")"; done | sort)
 
 # Check what the draft already holds before changing anything.
+EXISTING=$(assets)
 while read -r LINE; do
   if [[ -n "${LINE}" ]] && ! grep -qxF "${LINE}" <<<"${WANT}"; then
     echo "::error::Draft ${TAG} has '${LINE}', which is not this build's; fix the draft by hand"
     exit 1
   fi
-done <<<"$(assets)"
+done <<<"${EXISTING}"
 
 for FILE in "${FILES[@]}"; do
-  if [[ -z "$(assets | awk -v n="${FILE}" '$1 == n')" ]]; then
+  if ! awk -v n="${FILE}" '$1 == n { found = 1 } END { exit !found }' <<<"${EXISTING}"; then
     test "$(gh api "repos/${REPO}/releases/${ID}" --jq .draft)" = true
     gh api -X POST "https://uploads.github.com/repos/${REPO}/releases/${ID}/assets?name=${FILE}" \
       -H "Content-Type: application/octet-stream" --input "${DIR}/${FILE}" >/dev/null
@@ -55,7 +56,8 @@ for FILE in "${FILES[@]}"; do
 done
 
 # Every asset, finished or not, must be exactly this build's.
-if [[ "$(assets | sort)" != "${WANT}" ]]; then
+FINAL=$(assets)
+if [[ "$(sort <<<"${FINAL}")" != "${WANT}" ]]; then
   echo "::error::Draft ${TAG} assets are not exactly ${EXPECTED}; fix the draft by hand"
   exit 1
 fi

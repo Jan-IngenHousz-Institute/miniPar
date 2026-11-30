@@ -58,10 +58,8 @@ jobs:
         run: |
           set -euo pipefail
           MODE=none
-          VERSION=$(node tools/next_release.mjs)
-          if [[ -n "${VERSION}" ]]; then
-            MODE=release
-          elif [[ -n "${RESUME_TAG:-}" ]]; then
+          VERSION=""
+          if [[ -n "${RESUME_TAG:-}" ]]; then
             N='(0|[1-9][0-9]*)'
             if ! [[ "${RESUME_TAG}" =~ ^v${N}\.${N}\.${N}$ ]]; then
               echo "::error::resume_tag must be a stable vX.Y.Z tag"
@@ -81,6 +79,9 @@ jobs:
               cat "${ERR}" >&2
               exit 1
             fi
+          else
+            VERSION=$(node tools/next_release.mjs)
+            if [[ -n "${VERSION}" ]]; then MODE=release; fi
           fi
           echo "mode=${MODE}" >> "${GITHUB_OUTPUT}"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
