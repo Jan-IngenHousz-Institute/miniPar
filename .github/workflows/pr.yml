@@ -4,6 +4,7 @@ on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
 
+# PR code runs here, so nothing in this workflow can write to the repository.
 permissions:
   contents: read
   pull-requests: read
@@ -21,16 +22,13 @@ jobs:
     name: Build firmware
     needs: validate-pr
     runs-on: ubuntu-latest
-    permissions:
-      # semantic-release --dry-run checks it could push the tag.
-      contents: write
-      pull-requests: read
     steps:
       - name: Checkout PR head
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -40,30 +38,28 @@ jobs:
       - name: Install release tooling
         run: npm ci --ignore-scripts
 
+      # The ruleset requires the PR to be up to date with main, so the squash
+      # commit main gets has this tree and this title and body as its message.
       - name: Compute release preview
         id: preview
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          # Present semantic-release with the PR as the squash commit main will
-          # get: the PR tree, with the already validated title as its message.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          PR_MERGE_BASE=$(git merge-base "${PR_BASE_SHA}" "${PR_HEAD_SHA}")
+          MESSAGE=(-m "${PR_TITLE} (#${PR_NUMBER})")
+          if [[ -n "${PR_BODY}" ]]; then MESSAGE+=(-m "${PR_BODY}"); fi
           git checkout -B main "${PR_HEAD_SHA}"
-          git reset --soft "${PR_MERGE_BASE}"
-          git commit --allow-empty -m "${PR_TITLE}"
+          git reset --soft "$(git merge-base "${PR_BASE_SHA}" "${PR_HEAD_SHA}")"
+          git commit --allow-empty --cleanup=verbatim "${MESSAGE[@]}"
 
-          export GITHUB_REF="refs/heads/main"
-          export GITHUB_EVENT_NAME="push"
-          VERSION=$(tools/release_preview.sh)
-
+          VERSION=$(node tools/next_release.mjs)
           if [[ -n "${VERSION}" ]]; then
             BUILD_VERSION="${VERSION}"
           else
@@ -79,9 +75,9 @@ jobs:
               echo "Merging this PR will not create a firmware release."
             fi
             echo
-            echo "- Title: \`${PR_TITLE}\`"
             echo "- Build version: \`${BUILD_VERSION}\`"
-          } >> "${GITHUB_STEP_SUMMARY}"
+            echo "- Tree: \`$(git rev-parse 'HEAD^{tree}')\`"
+          } | tee release-preview.md >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Setup Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -97,7 +93,9 @@ jobs:
         env:
           PIO: ${{ runner.temp }}/platformio/bin/pio
           VERSION: ${{ steps.preview.outputs.version }}
-        run: tools/build_release_assets.sh "${VERSION}"
+        run: |
+          tools/build_release_assets.sh "${VERSION}"
+          cp release-preview.md dist/release-preview.md
 
       # release.yml publishes this artifact when the PR merges, so the binary
       # on the release is the one this check built.

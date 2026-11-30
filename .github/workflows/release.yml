@@ -38,52 +38,79 @@ jobs:
       - name: Install release tooling
         run: npm ci --ignore-scripts
 
-      - name: Determine next release
-        id: preview
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION=$(tools/release_preview.sh)
-          if [[ -n "${VERSION}" ]]; then
-            echo "will-release=true" >> "${GITHUB_OUTPUT}"
-            echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
-          else
-            echo "will-release=false" >> "${GITHUB_OUTPUT}"
-            echo "No firmware release is required." >> "${GITHUB_STEP_SUMMARY}"
-          fi
-
-      - name: Locate PR firmware artifact
-        id: artifact
-        if: steps.preview.outputs.will-release == 'true'
+      # semantic-release pushes the tag before it uploads the assets, so a
+      # failed upload leaves a tag on HEAD without a published release. A rerun
+      # then finds no new version and resumes that release instead.
+      - name: Determine release
+        id: plan
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          # Ask the API which merged PR produced HEAD instead of parsing the
-          # subject: an edited squash subject can lose its "(#N)".
+          MODE=none
+          VERSION=$(node tools/next_release.mjs)
+          if [[ -n "${VERSION}" ]]; then
+            MODE=release
+          else
+            TAG=$(git tag --points-at HEAD --list 'v[0-9]*' | head -n 1)
+            # v1.7.0 marks firmware 1.07, built before this pipeline; it has no release.
+            if [[ -n "${TAG}" && "${TAG}" != "v1.7.0" ]]; then
+              DRAFT=$(gh release view "${TAG}" --repo "${REPO}" --json isDraft -q .isDraft 2>/dev/null || echo missing)
+              if [[ "${DRAFT}" != "false" ]]; then
+                MODE=recover
+                VERSION="${TAG#v}"
+              fi
+            fi
+          fi
+          echo "mode=${MODE}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          if [[ "${MODE}" == none ]]; then
+            echo "No firmware release is required." >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Locate the merged PR's firmware build
+        id: artifact
+        if: steps.plan.outputs.mode != 'none'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
           PR_NUMBER=$(gh api "repos/${REPO}/commits/$(git rev-parse HEAD)/pulls" \
             --jq '[.[] | select(.merged_at != null) | .number] | first // empty')
           if [[ -z "${PR_NUMBER}" ]]; then
-            echo "::error::HEAD was not merged from a PR; cannot locate a reviewed firmware build"
+            echo "::error::HEAD was not merged from a PR; there is no reviewed firmware build to publish"
             exit 1
           fi
+          export HEAD_SHA
           HEAD_SHA=$(gh pr view "${PR_NUMBER}" --repo "${REPO}" --json headRefOid -q .headRefOid)
-          ARTIFACT_NAME="firmware-${HEAD_SHA}"
-          RUN_ID=$(gh api "repos/${REPO}/actions/artifacts?name=${ARTIFACT_NAME}&per_page=100" \
-            --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .workflow_run.id // empty')
-          if [[ -z "${RUN_ID}" ]]; then
-            echo "::error::No live PR artifact named ${ARTIFACT_NAME}"
+
+          # The build is only main's firmware if the PR head had main's tree.
+          git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          if [[ "$(git rev-parse FETCH_HEAD)" != "${HEAD_SHA}" ]]; then
+            echo "::error::PR #${PR_NUMBER} head moved after the merge"
             exit 1
           fi
-          echo "name=${ARTIFACT_NAME}" >> "${GITHUB_OUTPUT}"
+          if [[ "$(git rev-parse "${HEAD_SHA}^{tree}")" != "$(git rev-parse 'HEAD^{tree}')" ]]; then
+            echo "::error::PR #${PR_NUMBER} was not up to date with main when it merged; its build is not main's firmware"
+            exit 1
+          fi
+
+          RUN_ID=$(gh api "repos/${REPO}/actions/workflows/pr.yml/runs?event=pull_request&status=success&head_sha=${HEAD_SHA}&per_page=100" \
+            --jq '[.workflow_runs[] | select(.head_sha == env.HEAD_SHA and .head_repository.full_name == env.REPO)] | sort_by(.created_at) | last | .id // empty')
+          if [[ -z "${RUN_ID}" ]]; then
+            echo "::error::No successful Firmware PR run for ${HEAD_SHA}"
+            exit 1
+          fi
+          echo "PR #${PR_NUMBER}, head ${HEAD_SHA}, run ${RUN_ID}"
+          echo "name=firmware-${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
           echo "run-id=${RUN_ID}" >> "${GITHUB_OUTPUT}"
 
       - name: Download PR firmware artifact
-        if: steps.preview.outputs.will-release == 'true'
+        if: steps.plan.outputs.mode != 'none'
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: ${{ steps.artifact.outputs.name }}
@@ -92,32 +119,52 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ steps.artifact.outputs.run-id }}
 
-      # The PR build embedded the version it previewed; a PR that merged after
-      # another release would carry a stale one.
+      # A build whose preview differs from this release (title edited at merge,
+      # a release in between) fails here instead of publishing.
       - name: Verify release assets
-        if: steps.preview.outputs.will-release == 'true'
+        if: steps.plan.outputs.mode != 'none'
         env:
-          VERSION: ${{ steps.preview.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          for FILE in "minipar-fw-v${VERSION}.bin" bootloader.bin partitions.bin boot_app0.bin manifest.json; do
-            if [[ ! -f "release-assets/${FILE}" ]]; then
-              echo "::error::release-assets/${FILE} missing; re-run the PR's Build firmware check after updating the branch"
-              exit 1
-            fi
-          done
-          test "$(jq -r .version release-assets/manifest.json)" = "${VERSION}"
-          grep -aq "${VERSION}" "release-assets/minipar-fw-v${VERSION}.bin"
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: python3 tools/verify_release_assets.py release-assets "${VERSION}"
 
-      - name: Publish GitHub release
-        if: steps.preview.outputs.will-release == 'true'
+      - name: Publish with semantic-release
+        if: steps.plan.outputs.mode == 'release'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx --no-install semantic-release
 
-      - name: Release summary
-        if: steps.preview.outputs.will-release == 'true'
+      - name: Resume an unpublished release
+        if: steps.plan.outputs.mode == 'recover'
         env:
-          VERSION: ${{ steps.preview.outputs.version }}
-        run: echo "Published MiniPAR firmware v${VERSION} from the PR-built artifact." >> "${GITHUB_STEP_SUMMARY}"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: v${{ steps.plan.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release delete "${TAG}" --repo "${REPO}" --yes
+          fi
+          gh release create "${TAG}" release-assets/manifest.json "release-assets/minipar-fw-${TAG}.bin" \
+            release-assets/bootloader.bin release-assets/partitions.bin release-assets/boot_app0.bin \
+            --repo "${REPO}" --verify-tag --title "MiniPAR firmware ${TAG}" --generate-notes
+
+      - name: Confirm the published release
+        if: steps.plan.outputs.mode != 'none'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: v${{ steps.plan.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || true
+          test "$(git rev-parse "${TAG}^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(gh release view "${TAG}" --repo "${REPO}" --json isDraft -q .isDraft)" = false
+          ASSETS=$(gh release view "${TAG}" --repo "${REPO}" --json assets -q '[.assets[].name] | sort | join(" ")')
+          EXPECTED=$(printf '%s\n' boot_app0.bin bootloader.bin manifest.json "minipar-fw-${TAG}.bin" partitions.bin | sort | paste -sd ' ')
+          if [[ "${ASSETS}" != "${EXPECTED}" ]]; then
+            echo "::error::${TAG} assets are '${ASSETS}', expected '${EXPECTED}'"
+            exit 1
+          fi
+          echo "Published MiniPAR firmware ${TAG} from the PR-built artifact." >> "${GITHUB_STEP_SUMMARY}"

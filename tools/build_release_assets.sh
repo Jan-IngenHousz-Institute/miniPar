@@ -19,7 +19,7 @@ ENV_NAME="esp32-c3-devkitm-1"
 if [[ $# -ge 1 ]]; then
   VERSION="${1#v}"
 else
-  VERSION=$(git -C "${ROOT}" describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo 0.0.0-dev)
+  VERSION=$(git -C "${ROOT}" describe --tags --match 'v[0-9]*' --dirty 2>/dev/null || echo 0.0.0-dev)
   VERSION="${VERSION#v}"
 fi
 export MINIPAR_RELEASE_VERSION="${VERSION}"
@@ -31,8 +31,9 @@ for FILE in firmware.bin bootloader.bin partitions.bin; do
   test -f "${BUILD_DIR}/${FILE}"
 done
 
-# The version string must be embedded verbatim: it is what hello and INFO report.
-grep -aq "${VERSION}" "${BUILD_DIR}/firmware.bin"
+# The version string must be embedded verbatim: it is what hello, INFO and the
+# measurement frame report.
+grep -aqF "\"device_firmware\":\"${VERSION}\"" "${BUILD_DIR}/firmware.bin"
 
 # boot_app0.bin ships with the Arduino-ESP32 core, not the build; a full flash
 # needs it at 0xe000.

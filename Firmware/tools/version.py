@@ -16,7 +16,7 @@ def _git_describe():
     try:
         return (
             subprocess.check_output(
-                ["git", "describe", "--tags", "--match", "v[0-9]*", "--always", "--dirty"],
+                ["git", "describe", "--tags", "--match", "v[0-9]*", "--dirty"],
                 cwd=env["PROJECT_DIR"],
                 stderr=subprocess.DEVNULL,
             )
