@@ -12,3 +12,6 @@ __pycache__/
 Scripts/calibration-spec-par-as7343/data
 new_calibration_miniPAR/data/*
 Scripts/data/*
+dist/
+node_modules/
+release-assets/

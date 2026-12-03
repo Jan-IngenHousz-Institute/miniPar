@@ -1,0 +1,197 @@
+name: Release firmware
+
+# Every push to main asks semantic-release whether the conventional commits
+# since the last v* tag call for a release. If they do, this run builds the
+# merged commit with that version and publishes it as GitHub release v<version>.
+# openJII lists published releases of this repository as MiniPAR firmware
+# (backend setting FIRMWARE_REPO_MINIPAR).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      resume_tag:
+        description: "Finish the release of this tag (vX.Y.Z on main's head) after a failed publish"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ">=26.13.0 <27"
+
+      - name: Install release tooling
+        run: npm ci --ignore-scripts
+
+      # semantic-release pushes the tag before it uploads the assets. "Re-run
+      # failed jobs" resumes such a release in the publish job; once that run is
+      # gone, a dispatch naming the tag in resume_tag does ("recover").
+      - name: Determine release
+        id: plan
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RESUME_TAG: ${{ inputs.resume_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          MODE=none
+          VERSION=""
+          if [[ -n "${RESUME_TAG:-}" ]]; then
+            N='(0|[1-9][0-9]*)'
+            if ! [[ "${RESUME_TAG}" =~ ^v${N}\.${N}\.${N}$ ]]; then
+              echo "::error::resume_tag must be a stable vX.Y.Z tag"
+              exit 1
+            fi
+            if [[ "$(git tag --points-at HEAD --list "${RESUME_TAG}")" != "${RESUME_TAG}" ]]; then
+              echo "::error::${RESUME_TAG} is not on main's head"
+              exit 1
+            fi
+            ERR=$(mktemp)
+            if gh api "repos/${REPO}/releases/tags/${RESUME_TAG}" --jq .tag_name >/dev/null 2>"${ERR}"; then
+              echo "${RESUME_TAG} is already published."
+            elif grep -q "HTTP 404" "${ERR}"; then
+              MODE=recover
+              VERSION="${RESUME_TAG#v}"
+            else
+              cat "${ERR}" >&2
+              exit 1
+            fi
+          else
+            VERSION=$(node tools/next_release.mjs)
+            if [[ -n "${VERSION}" ]]; then MODE=release; fi
+          fi
+          echo "mode=${MODE}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "Release plan: ${MODE} ${VERSION}" >> "${GITHUB_STEP_SUMMARY}"
+
+  build:
+    name: Build release firmware
+    needs: plan
+    if: needs.plan.outputs.mode != 'none'
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install PlatformIO
+        run: |
+          python -m venv "${RUNNER_TEMP}/platformio"
+          "${RUNNER_TEMP}/platformio/bin/pip" install --disable-pip-version-check platformio==6.2.0
+
+      - name: Build and verify flash assets
+        env:
+          PIO: ${{ runner.temp }}/platformio/bin/pio
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          tools/build_release_assets.sh "${VERSION}"
+          python3 tools/verify_release_assets.py dist "${VERSION}"
+
+      - name: Upload release assets
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets-attempt-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
+
+  publish:
+    name: Publish release
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: v${{ needs.plan.outputs.version }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ">=26.13.0 <27"
+
+      - name: Install release tooling
+        run: npm ci --ignore-scripts
+
+      - name: Download release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify release assets
+        run: python3 tools/verify_release_assets.py release-assets "${VERSION}"
+
+      # On "Re-run failed jobs" (or a resume_tag dispatch) the tag is already
+      # on HEAD: finish that release in place instead of running semantic-release.
+      - name: Publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(git tag --points-at HEAD --list "${TAG}")" == "${TAG}" ]]; then
+            tools/resume_release.sh "${TAG}" release-assets
+            exit 0
+          fi
+          # The assets embed VERSION; semantic-release must cut the same one.
+          test "$(node tools/next_release.mjs)" = "${VERSION}"
+          # tools/release-guard.mjs re-checks after semantic-release fetches remote tags.
+          EXPECTED_VERSION="${VERSION}" EXPECTED_SHA="$(git rev-parse HEAD)" npx --no-install semantic-release
+
+      - name: Confirm the published release
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null || true
+          test "$(git rev-parse "${TAG}^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq .draft)" = false
+          ASSETS=$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '[.assets[].name] | sort | join(" ")')
+          EXPECTED=$(printf '%s\n' boot_app0.bin bootloader.bin manifest.json "minipar-fw-${TAG}.bin" partitions.bin | sort | paste -sd ' ')
+          if [[ "${ASSETS}" != "${EXPECTED}" ]]; then
+            echo "::error::${TAG} assets are '${ASSETS}', expected '${EXPECTED}'"
+            exit 1
+          fi
+          echo "Published MiniPAR firmware ${TAG}." >> "${GITHUB_STEP_SUMMARY}"

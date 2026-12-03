@@ -1,0 +1,108 @@
+name: Firmware PR
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+# PR code runs here, so nothing in this workflow can write to the repository.
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  validate-pr:
+    name: Validate PR title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build:
+    name: Build firmware
+    needs: validate-pr
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ">=26.13.0 <27"
+
+      - name: Install release tooling
+        run: npm ci --ignore-scripts
+
+      # The squash commit main gets: this tree (the ruleset requires the PR to
+      # be up to date) with the PR title and body as its message.
+      - name: Compute release preview
+        id: preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          MESSAGE=(-m "${PR_TITLE} (#${PR_NUMBER})")
+          if [[ -n "${PR_BODY}" ]]; then MESSAGE+=(-m "${PR_BODY}"); fi
+          git checkout -B main "${PR_HEAD_SHA}"
+          git reset --soft "$(git merge-base "${PR_BASE_SHA}" "${PR_HEAD_SHA}")"
+          git commit --allow-empty --cleanup=verbatim "${MESSAGE[@]}"
+
+          VERSION=$(node tools/next_release.mjs)
+          if [[ -n "${VERSION}" ]]; then
+            BUILD_VERSION="${VERSION}"
+          else
+            BUILD_VERSION="pr-${PR_NUMBER}-${PR_HEAD_SHA:0:12}"
+          fi
+          echo "version=${BUILD_VERSION}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "## Firmware release preview"
+            echo
+            if [[ -n "${VERSION}" ]]; then
+              echo "Merging this PR will publish **v${VERSION}**."
+            else
+              echo "Merging this PR will not create a firmware release."
+            fi
+            echo
+            echo "- Build version: \`${BUILD_VERSION}\`"
+            echo "- Tree: \`$(git rev-parse 'HEAD^{tree}')\`"
+          } | tee release-preview.md >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install PlatformIO
+        run: |
+          python -m venv "${RUNNER_TEMP}/platformio"
+          "${RUNNER_TEMP}/platformio/bin/pip" install --disable-pip-version-check platformio==6.2.0
+
+      - name: Build and assemble flash assets
+        env:
+          PIO: ${{ runner.temp }}/platformio/bin/pio
+          VERSION: ${{ steps.preview.outputs.version }}
+        run: |
+          tools/build_release_assets.sh "${VERSION}"
+          python3 tools/verify_release_assets.py dist "${VERSION}"
+          cp release-preview.md dist/release-preview.md
+
+      # For flashing and testing the PR; release.yml rebuilds the merged commit.
+      - name: Upload firmware candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: minipar-firmware-pr${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
