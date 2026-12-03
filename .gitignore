@@ -8,6 +8,8 @@
 Firmware/.pio/
 Firmware/.vscode/
 Firmware/.cache/
+__pycache__/
+Scripts/calibration-spec-par-as7343/data
 new_calibration_miniPAR/data/*
 Scripts/data/*
 dist/
