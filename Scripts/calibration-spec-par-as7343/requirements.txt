@@ -1,0 +1,8 @@
+pyserial
+hidapi
+numpy
+pandas
+matplotlib
+requests
+keyring
+ipykernel

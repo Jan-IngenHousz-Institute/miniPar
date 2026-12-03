@@ -8,3 +8,5 @@
 Firmware/.pio/
 Firmware/.vscode/
 Firmware/.cache/
+*__
+Scripts/calibration-spec-par-as7343/data
