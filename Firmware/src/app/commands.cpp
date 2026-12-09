@@ -379,6 +379,32 @@ static void printRawBno086Status() {
   Serial.print(bno086.lastReading().mag_accuracy);
 }
 
+// Works whether or not a BNO086 was detected: that is when it's most useful.
+static void printRawBno086Debug() {
+  const Bno086Diagnostics &d = bno086Diagnostics();
+  Serial.print(F("available="));      Serial.print(bno086.available() ? 1 : 0);
+  Serial.print(F(",begin="));         Serial.print(bno086BeginResultKey(d.begin_result));
+  Serial.print(F(",reset_attempts=")); Serial.print(d.reset_attempts);
+  Serial.print(F(",chip_resets="));   Serial.print(d.chip_resets);
+  Serial.print(F(",int="));           Serial.print(bno086IntPinLevel());
+  Serial.print(F(",spi_writes="));    Serial.print(d.spi_writes);
+  Serial.print(F(",wake_timeouts=")); Serial.print(d.wake_timeouts);
+  Serial.print(F(",write_errors="));  Serial.print(d.write_errors);
+  Serial.print(F(",packets="));       Serial.print(d.packets);
+  Serial.print(F(",read_errors="));   Serial.print(d.read_errors);
+  Serial.print(F(",bytes="));         Serial.print(d.bytes);
+  Serial.print(F(",max_packet="));    Serial.print(d.max_packet);
+  Serial.print(F(",decode_errors=")); Serial.print(d.decode_errors);
+  for (uint8_t i = 0; i < kBno086ReportCount; i++) {
+    Serial.print(F(",ev_"));
+    Serial.print(bno086ReportKeyRaw(static_cast<Bno086Report>(i)));
+    Serial.print('=');
+    Serial.print(d.events[i]);
+  }
+  Serial.print(F(",ev_other="));
+  Serial.print(d.other_events);
+}
+
 // Positional CSV, blank field for a report that has never produced a sample:
 // heading_deg,pitch_deg,roll_deg,accel_x,accel_y,accel_z,gyro_x,gyro_y,gyro_z,
 // mag_x,mag_y,mag_z,linear_accel_x,linear_accel_y,linear_accel_z,gravity_x,gravity_y,gravity_z
@@ -921,6 +947,13 @@ bool handleCommandText(const String &cmd, bool jsonMode) {
         printRawBme280GetTph();
       }
     });
+
+  } else if (cmd == "bno_debug") {
+    if (jsonMode) {
+      cmd_bno086_debug();
+    } else {
+      printRawBno086Debug();
+    }
 
   } else if (cmd == "bno_status") {
     if (jsonMode) {

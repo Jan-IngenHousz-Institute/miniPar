@@ -146,6 +146,15 @@ For older boards with the BNO086 on the shared I2C bus (`DEVICE_I2C_SDA_PIN`/`DE
     - Commits the chip's current dynamic calibration (accelerometer/gyroscope/magnetometer bias) to its own flash, so it survives a power cycle.
 * `bno_set_cal,<accel 0|1>,<gyro 0|1>,<mag 0|1>`
     - Selects which subsystems participate in the chip's continuous auto-calibration. All three enabled by default on the chip.
+* `bno_debug`
+    - Driver diagnostics, counted since boot. Unlike the other `bno_*` commands it also answers when no BNO086 was detected, to show why.
+    - Response (plain): `available=<0|1>,begin=<result>,reset_attempts=<n>,chip_resets=<n>,int=<0|1>,spi_writes=<n>,wake_timeouts=<n>,write_errors=<n>,packets=<n>,read_errors=<n>,bytes=<n>,max_packet=<n>,decode_errors=<n>,ev_rotation_vector=<n>,ev_accelerometer=<n>,ev_gyroscope=<n>,ev_magnetometer=<n>,ev_linear_acceleration=<n>,ev_gravity=<n>,ev_other=<n>`
+    - Response (JSON): `{"bno086_debug":{"available":true,"begin":"ok","reset_attempts":1,"chip_resets":1,"int":1,...,"events":{"rotation_vector":<n>,...,"other":<n>}}}`
+    - `begin`: `ok`; `no_answer` (SPI: the BNO never answered WAKE, so it's not fitted or stuck); `init_failed` (the bus answered but the SH2 session or product-ID query failed); `not_run`.
+    - `reset_attempts`: soft-reset tries at boot. More than 1 means the BNO ignored WAKE at first, as it does after a USB or reset-button reset.
+    - `chip_resets`: BNO resets seen after boot. The startup soft reset counts as 1; more suggests brown-outs or the BNO's watchdog.
+    - `int`: the INT line right now (`0` = data waiting, `-1` on I2C). The SPI counters stay `0` on I2C.
+    - `ev_*`: reports delivered by the chip, per type. Read it twice a known time apart to get each report's real rate; a report stuck at 0 isn't streaming.
 
 
 # Status LED (GPIO 10)

@@ -59,6 +59,37 @@ struct Bno086Reading {
   float gravity_z     = 0.0f;
 };
 
+// Why begin() failed, or that it succeeded. Reported by bno_debug.
+enum class Bno086BeginResult : uint8_t {
+  NotRun     = 0, // begin() hasn't been called
+  Ok         = 1,
+  NoAnswer   = 2, // SPI: the BNO never answered WAKE (not fitted, or stuck)
+  InitFailed = 3, // the bus answered, but the SH2 session or product-ID query failed
+};
+
+// Counters since boot, read by bno_debug. Cheap enough to keep in every
+// build: they cost about 100 bytes of RAM and a few increments per transfer.
+// "Events" count reports actually delivered by the chip, per report type, so
+// they show at once which reports are streaming and at what rate.
+struct Bno086Diagnostics {
+  Bno086BeginResult begin_result = Bno086BeginResult::NotRun;
+  uint8_t  reset_attempts = 0; // SPI soft-reset tries at begin(); >1 means WAKE was ignored at first
+  uint32_t chip_resets    = 0; // BNO resets seen after begin() (brown-out, watchdog, ...)
+
+  // SPI transport (always 0 on I2C).
+  uint32_t spi_writes     = 0;
+  uint32_t wake_timeouts  = 0; // WAKE pulled low but INT never came
+  uint32_t write_errors   = 0;
+  uint32_t packets        = 0; // SHTP packets read
+  uint32_t read_errors    = 0; // INT was asserted but the read returned nothing
+  uint32_t bytes          = 0;
+  uint16_t max_packet     = 0;
+
+  uint32_t events[kBno086ReportCount] = {}; // indexed by Bno086Report
+  uint32_t other_events   = 0;              // reports this driver doesn't track
+  uint32_t decode_errors  = 0;
+};
+
 // Adafruit_BNO08x with a fix for its SPI transport. The stock SPI HAL only
 // waits for the BNO to assert INT on its own and never uses the WAKE line.
 // When a write's INT wait times out it returns 0, and shtp_send() retries a 0
@@ -103,6 +134,12 @@ public:
   // default from the last begin().
   bool read(Bno086Reading *out);
 
+  // Reads whatever the chip has queued, without returning it. Call it from
+  // loop(): the BNO only keeps a short output queue and drops reports the
+  // host doesn't collect in time, so reading only on bno_get lost most of
+  // them. Safe to call when no BNO086 is fitted.
+  void service();
+
   // Zeroes the current orientation as the new reference, based on the
   // rotation vector. persist=true keeps the tare across a power cycle.
   bool tare(bool persist = false);
@@ -119,15 +156,24 @@ public:
 
 private:
   static constexpr uint32_t kDefaultIntervalMs = 50; // 20 Hz
-  static constexpr uint8_t  kMaxEventsPerRead   = 32;
+  static constexpr uint8_t  kMaxServicePolls    = 32; // bounds read()'s drain loop
+
+  // SH2 sensor callback, registered in begin() in place of the Adafruit
+  // library's own. The library's getSensorEvent() has room for one event per
+  // sh2_service() call, but the BNO packs every report that falls due at the
+  // same time into one SHTP packet, so all but the last one were lost. This
+  // callback hands every decoded event to ingestEvent().
+  static void onSensorEvent(void *cookie, sh2_SensorEvent_t *event);
 
   void reapplyEnabledReports();
+  void drain();
   void ingestEvent(const sh2_SensorValue_t &event); // sh2_SensorValue.h comes in transitively via Adafruit_BNO08x.h
 
   Bno086Driver bno_;
   bool available_ = false;
   bool report_enabled_[kBno086ReportCount] = {};
   Bno086Reading last_;
+  uint32_t events_seen_ = 0; // incremented by onSensorEvent()
 };
 
 extern Bno086Sensor bno086;
@@ -147,11 +193,16 @@ void cmd_bno086_tare(int argc, const char *argv[]);
 void cmd_bno086_clear_tare();
 void cmd_bno086_save_calibration();
 void cmd_bno086_set_cal(int argc, const char *argv[]);
+void cmd_bno086_debug();
 
 // Raw-mode helpers (no printing) for commands.cpp's plain-text protocol.
 bool bno086ReadRaw(Bno086Reading *out);
+void bno086Service(); // call every loop() iteration
 bool bno086SetReportRaw(int report_code, bool enabled, uint32_t interval_ms);
 bool bno086TareRaw(bool persist);
 bool bno086ClearTareRaw();
 bool bno086SaveCalibrationRaw();
 bool bno086SetCalRaw(bool accel, bool gyro, bool mag);
+const Bno086Diagnostics &bno086Diagnostics();
+const char *bno086BeginResultKey(Bno086BeginResult result);
+int bno086IntPinLevel(); // SPI INT line now (0 = asserted), or -1 on I2C

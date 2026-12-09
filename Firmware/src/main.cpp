@@ -48,6 +48,7 @@ void setup() {
 
 void loop() {
   ledStatusUpdate();
+  bno086Service(); // keep the BNO's output queue drained between commands
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
     if (c == '\r')

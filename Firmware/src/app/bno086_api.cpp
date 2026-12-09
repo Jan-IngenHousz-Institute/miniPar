@@ -45,13 +45,27 @@ void quaternionToEuler(float qw, float qx, float qy, float qz,
   if (*heading_deg < 0) *heading_deg += 360.0f;
 }
 
+Bno086Diagnostics g_diag; // read by bno_debug
+
+// Maps an SH2 sensor ID to our report index, or -1 for one we don't track.
+int reportIndexFor(uint8_t sensor_id) {
+  for (uint8_t i = 0; i < kBno086ReportCount; i++) {
+    if (toSh2SensorId(static_cast<Bno086Report>(i)) == sensor_id) return i;
+  }
+  return -1;
+}
+
 #if BNO086_USE_SPI
 // The library's own SPI HAL functions; the wrappers below call through to them.
 int (*s_lib_spi_write)(sh2_Hal_t *, uint8_t *, unsigned) = nullptr;
 int (*s_lib_spi_read)(sh2_Hal_t *, uint8_t *, unsigned, uint32_t *) = nullptr;
+int (*s_lib_spi_open)(sh2_Hal_t *) = nullptr;
 
 // How long a write waits for INT after WAKE is pulled low before giving up.
 constexpr uint32_t kWakeTimeoutUs = 50000;
+// Startup soft reset: attempts, and the pause between them.
+constexpr uint8_t  kSoftResetAttempts = 5;
+constexpr uint32_t kSoftResetRetryMs  = 100;
 
 bool intAsserted() { return digitalRead(BNO086_SPI_INT_PIN) == LOW; }
 
@@ -67,10 +81,13 @@ int spiWriteWithWake(sh2_Hal_t *self, uint8_t *buf, unsigned len) {
     }
     digitalWrite(BNO086_SPI_WAKE_PIN, HIGH);
     if (!intAsserted()) {
+      g_diag.wake_timeouts++;
       return SH2_ERR_TIMEOUT; // < 0: shtp_send() drops the packet instead of looping
     }
   }
+  g_diag.spi_writes++;
   const int n = s_lib_spi_write(self, buf, len);
+  if (n <= 0) g_diag.write_errors++;
   return n > 0 ? n : SH2_ERR_IO; // never 0, which shtp_send() would retry forever
 }
 
@@ -78,7 +95,50 @@ int spiWriteWithWake(sh2_Hal_t *self, uint8_t *buf, unsigned len) {
 // INT wait and report "no data" at once. Polls stay non-blocking.
 int spiReadIfPending(sh2_Hal_t *self, uint8_t *buf, unsigned len, uint32_t *t_us) {
   if (!intAsserted()) return 0;
-  return s_lib_spi_read(self, buf, len, t_us);
+  const int n = s_lib_spi_read(self, buf, len, t_us);
+  if (n <= 0) {
+    g_diag.read_errors++;
+    return n;
+  }
+  g_diag.packets++;
+  g_diag.bytes += n;
+  if (n > g_diag.max_packet) g_diag.max_packet = n;
+  return n;
+}
+
+// SHTP packet: 5-byte length, channel 1 (executable), seq 0, command 1 (reset).
+// The library's I2C open() sends the same packet; its SPI open() only toggles
+// NRST, which PCB rev 1.3 doesn't connect to the ESP.
+constexpr uint32_t kSoftResetBootMs = 300; // same settle time the I2C open() uses
+
+// Soft-resets the BNO before the SH2 session opens. The SH2 driver only learns
+// the channel map (control, sensor inputs) from the advertisement the BNO
+// sends after its own reset. After an ESP-only reboot the BNO is still
+// running from the last session and never advertises, so sh2_getProdIds()
+// fails and the BNO looks absent until it is power-cycled.
+int spiOpenWithSoftReset(sh2_Hal_t *self) {
+  uint8_t softreset_pkt[] = {5, 0, 1, 0, 1};
+  // After some ESP resets the BNO ignores the first WAKE request, so retry.
+  int rc = -1;
+  for (uint8_t attempt = 1; attempt <= kSoftResetAttempts; attempt++) {
+    rc = spiWriteWithWake(self, softreset_pkt, sizeof(softreset_pkt));
+    g_diag.reset_attempts = attempt;
+    if (rc >= 0) break;
+    // Clock a dummy 4-byte read with CS low before retrying: after a USB/
+    // reset-button ESP reset the BNO ignored WAKE until this was done.
+    SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE3));
+    digitalWrite(BNO086_SPI_CS_PIN, LOW);
+    for (int b = 0; b < 4; b++) SPI.transfer(0x00);
+    digitalWrite(BNO086_SPI_CS_PIN, HIGH);
+    SPI.endTransaction();
+    delay(kSoftResetRetryMs);
+  }
+  if (rc < 0) {
+    g_diag.begin_result = Bno086BeginResult::NoAnswer;
+    return -1; // no BNO answering on SPI
+  }
+  delay(kSoftResetBootMs);
+  return s_lib_spi_open(self); // waits for INT: the BNO's advertisement is ready
 }
 #endif
 
@@ -90,14 +150,17 @@ bool Bno086Driver::_init(int32_t sensor_id) {
   // wrappers before the base _init() opens the SH2 session through it.
   s_lib_spi_write = _HAL.write;
   s_lib_spi_read = _HAL.read;
+  s_lib_spi_open = _HAL.open;
   _HAL.write = spiWriteWithWake;
   _HAL.read = spiReadIfPending;
+  _HAL.open = spiOpenWithSoftReset;
 #endif
   return Adafruit_BNO08x::_init(sensor_id);
 }
 
 bool Bno086Sensor::begin() {
   available_ = false;
+  g_diag.begin_result = Bno086BeginResult::NotRun;
   memset(report_enabled_, 0, sizeof(report_enabled_));
   last_ = Bno086Reading();
 
@@ -112,15 +175,26 @@ bool Bno086Sensor::begin() {
   // pins (SCK=GPIO4) and take over the I2C SCL line.
   SPI.begin(BNO086_SPI_SCK_PIN, BNO086_SPI_MISO_PIN, BNO086_SPI_MOSI_PIN, BNO086_SPI_CS_PIN);
   if (!bno_.begin_SPI(BNO086_SPI_CS_PIN, BNO086_SPI_INT_PIN, &SPI)) {
+    // spiOpenWithSoftReset() has already set NoAnswer if WAKE got no reply.
+    if (g_diag.begin_result != Bno086BeginResult::NoAnswer) {
+      g_diag.begin_result = Bno086BeginResult::InitFailed;
+    }
     return false;
   }
 #else
   if (!bno_.begin_I2C(BNO086_I2C_ADDRESS, &Wire)) {
+    g_diag.begin_result = Bno086BeginResult::InitFailed;
     return false;
   }
 #endif
 
   available_ = true;
+  g_diag.begin_result = Bno086BeginResult::Ok;
+
+  // Take over sensor-event delivery from the library (see onSensorEvent()).
+  // Reports are read with sh2_service() directly; bno_.getSensorEvent() must
+  // not be used from here on.
+  sh2_setSensorCallback(&Bno086Sensor::onSensorEvent, this);
 
   // Sensible default set for a "just works" first read(): absolute
   // orientation plus the three raw axes. LinearAcceleration/Gravity are
@@ -159,6 +233,19 @@ void Bno086Sensor::reapplyEnabledReports() {
       bno_.enableReport(toSh2SensorId(static_cast<Bno086Report>(i)), kDefaultIntervalMs * 1000UL);
     }
   }
+}
+
+void Bno086Sensor::onSensorEvent(void *cookie, sh2_SensorEvent_t *event) {
+  auto *self = static_cast<Bno086Sensor *>(cookie);
+  sh2_SensorValue_t value;
+  if (sh2_decodeSensorEvent(&value, event) != SH2_OK) {
+    g_diag.decode_errors++;
+    return;
+  }
+  const int idx = reportIndexFor(value.sensorId);
+  if (idx >= 0) g_diag.events[idx]++; else g_diag.other_events++;
+  self->ingestEvent(value);
+  self->events_seen_++;
 }
 
 void Bno086Sensor::ingestEvent(const sh2_SensorValue_t &event) {
@@ -214,24 +301,33 @@ void Bno086Sensor::ingestEvent(const sh2_SensorValue_t &event) {
   }
 }
 
-bool Bno086Sensor::read(Bno086Reading *out) {
-  if (!available_ || !out) return false;
-
+void Bno086Sensor::drain() {
   // The chip can reset itself independently of the host (brown-out, internal
   // watchdog, ...); a reset silently clears every enabled report, so re-arm
   // whichever ones we think are still on before trusting the event stream.
   if (bno_.wasReset()) {
+    g_diag.chip_resets++;
     reapplyEnabledReports();
   }
 
-  sh2_SensorValue_t event;
-  // getSensorEvent() does one bounded I2C/SPI poll per call and returns false
-  // as soon as nothing new is pending, so this drains the queue without
-  // risking a hang on a live bus.
-  for (uint8_t i = 0; i < kMaxEventsPerRead && bno_.getSensorEvent(&event); i++) {
-    ingestEvent(event);
+  // Each sh2_service() call handles at most one SHTP packet (which may carry
+  // several reports, all passed to onSensorEvent()). Keep servicing until a
+  // pass yields no sensor events; the bound stops this spinning on a busy bus.
+  for (uint8_t i = 0; i < kMaxServicePolls; i++) {
+    const uint32_t before = events_seen_;
+    sh2_service();
+    if (events_seen_ == before) break;
   }
+}
 
+void Bno086Sensor::service() {
+  if (!available_) return;
+  drain();
+}
+
+bool Bno086Sensor::read(Bno086Reading *out) {
+  if (!available_ || !out) return false;
+  drain();
   *out = last_;
   return true;
 }
@@ -273,6 +369,7 @@ Bno086Sensor bno086;
 // ---------------------------------------------------------------------------
 
 bool bno086ReadRaw(Bno086Reading *out) { return bno086.read(out); }
+void bno086Service() { bno086.service(); }
 
 bool bno086SetReportRaw(int report_code, bool enabled, uint32_t interval_ms) {
   if (report_code < 0 || report_code >= kBno086ReportCount) return false;
@@ -283,6 +380,26 @@ bool bno086TareRaw(bool persist) { return bno086.tare(persist); }
 bool bno086ClearTareRaw() { return bno086.clearTare(); }
 bool bno086SaveCalibrationRaw() { return bno086.saveCalibration(); }
 bool bno086SetCalRaw(bool accel, bool gyro, bool mag) { return bno086.setCalibrationEnabled(accel, gyro, mag); }
+
+const Bno086Diagnostics &bno086Diagnostics() { return g_diag; }
+
+const char *bno086BeginResultKey(Bno086BeginResult result) {
+  switch (result) {
+  case Bno086BeginResult::NotRun:     return "not_run";
+  case Bno086BeginResult::Ok:         return "ok";
+  case Bno086BeginResult::NoAnswer:   return "no_answer";
+  case Bno086BeginResult::InitFailed: return "init_failed";
+  }
+  return "unknown";
+}
+
+int bno086IntPinLevel() {
+#if BNO086_USE_SPI
+  return digitalRead(BNO086_SPI_INT_PIN);
+#else
+  return -1;
+#endif
+}
 
 // ---------------------------------------------------------------------------
 // Command-layer entry points — JSON output
@@ -480,4 +597,35 @@ void cmd_bno086_set_cal(int argc, const char *argv[]) {
   Serial.print(F(",\"cal_mag\":"));
   Serial.print(mag ? F("true") : F("false"));
   Serial.print(F("}}"));
+}
+
+// Works whether or not a BNO086 was detected: that is when it's most useful.
+void cmd_bno086_debug() {
+  const Bno086Diagnostics &d = g_diag;
+  Serial.print(F("{\"bno086_debug\":{\"available\":"));
+  Serial.print(bno086.available() ? F("true") : F("false"));
+  Serial.print(F(",\"begin\":\""));
+  Serial.print(bno086BeginResultKey(d.begin_result));
+  Serial.print(F("\",\"reset_attempts\":")); Serial.print(d.reset_attempts);
+  Serial.print(F(",\"chip_resets\":"));     Serial.print(d.chip_resets);
+  Serial.print(F(",\"int\":"));             Serial.print(bno086IntPinLevel());
+  Serial.print(F(",\"spi_writes\":"));      Serial.print(d.spi_writes);
+  Serial.print(F(",\"wake_timeouts\":"));   Serial.print(d.wake_timeouts);
+  Serial.print(F(",\"write_errors\":"));    Serial.print(d.write_errors);
+  Serial.print(F(",\"packets\":"));         Serial.print(d.packets);
+  Serial.print(F(",\"read_errors\":"));     Serial.print(d.read_errors);
+  Serial.print(F(",\"bytes\":"));           Serial.print(d.bytes);
+  Serial.print(F(",\"max_packet\":"));      Serial.print(d.max_packet);
+  Serial.print(F(",\"decode_errors\":"));   Serial.print(d.decode_errors);
+  Serial.print(F(",\"events\":{"));
+  for (uint8_t i = 0; i < kBno086ReportCount; i++) {
+    Serial.print('"');
+    Serial.print(reportKey(static_cast<Bno086Report>(i)));
+    Serial.print(F("\":"));
+    Serial.print(d.events[i]);
+    Serial.print(',');
+  }
+  Serial.print(F("\"other\":"));
+  Serial.print(d.other_events);
+  Serial.print(F("}}}"));
 }
