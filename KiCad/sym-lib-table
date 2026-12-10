@@ -1,0 +1,4 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "miniPar") (type "KiCad") (uri "${KIPRJMOD}/libs/miniPar.kicad_sym") (options "") (descr "miniPAR project-local library"))
+)
