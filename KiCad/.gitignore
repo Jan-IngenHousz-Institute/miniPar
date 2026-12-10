@@ -45,3 +45,5 @@ fp-info-cache
 # design export
 *.step
 *.stp
+# project-local 3D models are library data, not design exports
+!libs/miniPar.3dshapes/*.step
