@@ -8,3 +8,6 @@
 Firmware/.pio/
 Firmware/.vscode/
 Firmware/.cache/
+
+# plot caches of the KiCad render scripts
+KiCad/renders/**/_svg/
