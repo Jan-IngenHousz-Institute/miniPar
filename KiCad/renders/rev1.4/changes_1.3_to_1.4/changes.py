@@ -1,17 +1,22 @@
-"""What changed on the miniPAR board from rev 1.3 to rev 1.4: overview plus two side-by-side views.
+"""What changed on the miniPAR board from rev 1.3 to rev 1.4: 3D renders of both sides, an overview,
+and two side-by-side copper views.
 
 Run with the Python that has pcbnew (/usr/bin/python3 on Linux), from anywhere:
     /usr/bin/python3 KiCad/renders/rev1.4/changes_1.3_to_1.4/changes.py
 rev 1.3 is read from git (commit REV13 below); rev 1.4 is the working-copy board.
-Every coordinate was printed from pcbnew first (pads, footprints), then placed.
-Plots are seen from the top, also for B.Cu.
+The 3D pair comes from compare-3d.py, which finds the changed parts itself; DESCRIBE only says
+what they are for. Every coordinate in the copper views was printed from pcbnew first (pads,
+footprints), then placed. Those plots are seen from the top, also for B.Cu.
 """
+import atexit
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, "/home/lukasz/Repos/pcb-scripts-salvage/skill-draft/kicad-layout/scripts")
+SALVAGE = "/home/lukasz/Repos/pcb-scripts-salvage"
+sys.path.insert(0, SALVAGE + "/skill-draft/kicad-layout/scripts")
 import boardview
 from boardview import Board, side_by_side, NET_COLORS, RED, BLUE, GREEN, MAGENTA, GREY, BLACK
 
@@ -21,6 +26,7 @@ KICAD = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 PCB14 = os.path.join(KICAD, "miniParMain.kicad_pcb")
 
 tmp = tempfile.mkdtemp(prefix="minipar_rev13_")
+atexit.register(shutil.rmtree, tmp, ignore_errors=True)
 PCB13 = os.path.join(tmp, "miniParMain.kicad_pcb")
 with open(PCB13, "w") as fh:
     fh.write(subprocess.run(["git", "-C", KICAD, "show", REV13 + ":KiCad/miniParMain.kicad_pcb"],
@@ -36,6 +42,25 @@ RX = "Net-(U8-U0RXD{slash}GPIO20)"
 TX = "Net-(U8-U0TXD{slash}GPIO21)"
 C = [tuple(c) for c in NET_COLORS]
 
+# ------------------------------------------------------------------ 0, 1  both sides in 3D
+DESCRIBE = [
+    "R1,R9=510 R, on the UART to J1",
+    "R10,R11=5.1K pull-ups on the boot straps",
+    "R15=pull-up of the old BNO reset net",
+    "JP3=jumper of the old BNO reset net",
+    "R4,TP1=old GPIO20 test point",
+    "TP2=GND test point",
+    "J1=8-pin 0.5 mm FFC flasher",
+    "C3,Y2,R7,R8,R29,R30=room for the U8 rework",
+    "U1=AS7341-DLGT \u2192 AS7343L-DLGM, pin compatible",
+    "J2=16-pin USB-C, same land pattern",
+    "D1=1N4148WT \u2192 1N4148W, to match its SOD-123 pads",
+]
+for side, name in (("front", "0_front_3d.png"), ("back", "1_back_3d.png")):
+    subprocess.run([sys.executable, SALVAGE + "/curated/tools/compare-3d.py", PCB14, REV13, "--side", side,
+                    "-o", os.path.join(HERE, name)] + [a for d in DESCRIBE for a in ("--describe", d)],
+                   check=True)
+
 # ------------------------------------------------------------------ overview (rev 1.4 board)
 b14.overview([
     (1, [b14.pad("U6", "14"), b14.pad("U8", "4")], "BNO INT (U6.14) moved from GPIO21 to GPIO0 (U8.4)", WIRE),
@@ -49,16 +74,16 @@ b14.overview([
     (9, ["U1"], "U1 AS7341-DLGT to AS7343L-DLGM, pin compatible", PART),
     (10, ["J2"], "J2: 16-pin USB-C, Amphenol 12402012E212A, same land pattern", PART),
     (11, ["D1"], "D1 value 1N4148WT to 1N4148W, to match its SOD-123 pads", PART),
-    (12, ["C3", "Y2", "C11", "R2", "R7", "R8", "R29", "R30"],
-     "Moved for the rework round U8: C3, Y2, C11, R2, R7, R8, R29, R30 (and JP2, bottom)", LAYOUT),
+    (12, ["C3", "Y2", "C11", "R2", "R7", "R8", "R29", "R30", "R31", "D3"],
+     "Moved: C3, Y2, C11, R2, R7, R8, R29, R30 (U8 rework room), R31, D3; JP2 on the bottom", LAYOUT),
     (13, [], "Not marked: 16 0603 parts from hand-solder to standard pads (C1-C13, R3, R5-R8)", PART),
     (14, [], "Not marked: tracks 516 to 620, vias 103 to 114; silkscreen refs 0.8 mm, V1.4", LAYOUT),
     (15, [], "Not marked: footprints, 3D models in project library; part numbers on fitted parts", PART),
-], "0_overview.png", "miniPAR rev 1.3 to rev 1.4: what changed",
+], "2_overview.png", "miniPAR rev 1.3 to rev 1.4: what changed",
    "rev 1.4 board, F.Cu shown; J1 and JP2 sit on B.Cu. Markers 3 and 7 are where removed parts were",
    layers="F.Cu,Edge.Cuts")
 
-# ------------------------------------------------------------------ 1  BNO086 pins and boot pull-ups
+# ------------------------------------------------------------------ 3  BNO086 pins and boot pull-ups
 AT, SZ, PX = (96.0, 96.5), (17.0, 24.0), 700
 LEG1 = [(C[0], "BNO INT, U6.14: rev 1.3 to GPIO21 (U8.24), rev 1.4 to GPIO0 (U8.4)"),
         (C[1], "BNO NRST, U6.11: rev 1.3 own net with R15 and JP3; rev 1.4 on BOOT (GPIO9)"),
@@ -87,12 +112,12 @@ b.pin("R11", "1", "R11 5.1K", at=(90.6, 86.4), color=C[3])
 b.caption("rev 1.4")
 b.scalebar(2)
 
-side_by_side([[a, b]], os.path.join(HERE, "1_bno_pins.png"),
-             "1  BNO086: INT to GPIO0, NRST onto BOOT, pull-ups on the boot straps",
+side_by_side([[a, b]], os.path.join(HERE, "3_bno_pins.png"),
+             "3  BNO086: INT to GPIO0, NRST onto BOOT, pull-ups on the boot straps",
              "F.Cu + B.Cu, top view; B.Cu paler. GPIO2, GPIO8 and GPIO9 are ESP32-C3 boot straps, now all pulled up",
              legend=LEG1)
 
-# ------------------------------------------------------------------ 2  flasher connector and UART
+# ------------------------------------------------------------------ 4  flasher connector and UART
 AT2, SZ2 = (96.5, 82.0), (17.0, 16.0)
 LEG2 = [(C[0], "GPIO20 / U0RXD: rev 1.3 to R4 and test point TP1; rev 1.4 through R9 to J1.2 (Rxd)"),
         (C[1], "GPIO21 / U0TXD: rev 1.3 BNO INT; rev 1.4 through R1 to J1.3 (Txd)"),
@@ -122,8 +147,8 @@ b.pin("J1", "1", "J1 FFC (bottom)", at=(101.6, 79.4), color=C[2])
 b.caption("rev 1.4")
 b.scalebar(2)
 
-side_by_side([[a, b]], os.path.join(HERE, "2_flasher_uart.png"),
-             "2  UART0 to the new J1 flasher connector",
+side_by_side([[a, b]], os.path.join(HERE, "4_flasher_uart.png"),
+             "4  UART0 to the new J1 flasher connector",
              "F.Cu + B.Cu, top view; B.Cu paler. R4, TP1 and TP2 are gone; J1 is an 8-pin 0.5 mm FFC on the bottom",
              legend=LEG2)
 print("done")
