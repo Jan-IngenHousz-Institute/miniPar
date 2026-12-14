@@ -1,0 +1,37 @@
+tag:        miniPar-rev1.4
+board:      KiCad/miniParMain.kicad_pcb
+commit:     24be4944a8b7a28fc31883346149513b452bd1ac
+created:    2026-12-10T23:43:29+01:00
+kicad-cli:  10.0.8
+checks:     saved zone fill current; no DRC errors or unconnected items; board matches schematic
+
+sha256:
+  07da1fb2b9a777f5cbe3fac10dfd49ef057543c09ae490aa2f87ddcd82304049  ./gerber/miniParMain-B_Cu.gbl
+  ee243acc80d7319d2e5aee1f61a04579cf89340c6add49cbf0146ee53df79373  ./gerber/miniParMain-B_Mask.gbs
+  dbb92e56ff3b5a9c2a2c941667506aa5855bf5735f3cb1c8254d6f9ad652ca54  ./gerber/miniParMain-B_Paste.gbp
+  b6e8e447fc199907d9345f88654db1861fa62cb7331d7cde881e2bc100ff3044  ./gerber/miniParMain-B_Silkscreen.gbo
+  7c5e81e36ad36d391485d79980dd063aa49952fe6ddc8696f2d60d78e891daf3  ./gerber/miniParMain-Edge_Cuts.gm1
+  c60ded506fc7bb1add182e16aa2a75688b281aa14a0af24ae1577eb0df290374  ./gerber/miniParMain-F_Cu.gtl
+  f22035dcf9964c85adf83543d40e079d5b80aa34b17b4583d027ad27793338b4  ./gerber/miniParMain-F_Mask.gts
+  6bee6964825d32c4e057678715f0a4824d6def13025f8985babd0d59f6eb4a36  ./gerber/miniParMain-F_Paste.gtp
+  8694f8499f6e4a7cc896dcba2c2382521ad879c687edc0a013ef132c4a5ace88  ./gerber/miniParMain-F_Silkscreen.gto
+  67e95f2ced45fe0671e3ed729b20b589e4378e72f3446e96c284fc8cfe9eff1b  ./gerber/miniParMain-In1_Cu.g1
+  bac9e3ec70f6fe7186ce33f365938497e06081fb6fafe4044fcd0c9e93e09969  ./gerber/miniParMain-In2_Cu.g2
+  2b01b57c4f10517d57d0ecb6b98913d3f275e029c09f8dd5f430138d9cb5b6d4  ./gerber/miniParMain-job.gbrjob
+  96e7d63a764a6be79de45fc9331b3693a2590097e65d5eddcf839eb5574f46bf  ./gerber/miniParMain-NPTH.drl
+  f4e61bf792d6e884a9b6a7321dc78ed306c1ff401c90eef25d7742b400a43ac1  ./gerber/miniParMain-NPTH-drl_map.pdf
+  544569f8a42455ab44a526127cb974d7c96058dc26f5892490b5156f7e92ec09  ./gerber/miniParMain-PTH.drl
+  26b0fa61be83fafb4e642c8c18033b4ca05a79454cd7e91b41dd9148cb1e73cc  ./gerber/miniParMain-PTH-drl_map.pdf
+  98e650c9091311188317128ca8d4e55f2ec61758c63e825fb3d87a36d3a05503  ./img/changes/0_front_3d.png
+  342b1ce15a354a19254fb687784e0114c5fda9e79c81e779a30379224c57f486  ./img/changes/1_back_3d.png
+  4871009901b318c4ca7f1d04a39b9f28a5113f8e53b254db980412211fbefd8f  ./img/changes/2_overview.png
+  89d3ea19a48acbf40942c168f3a85049033628079c4ffa277a00433bfdad4cba  ./img/changes/3_bno_pins.png
+  31a1a6092bf4f2f9f206544539c22460bcf4b51ff1fdbea7d90549f11ea33e58  ./img/changes/4_flasher_uart.png
+  459ceae54e14dae25f802829f15b92c2cac9faded64e424bce4997153adc7437  ./img/miniParMain-back.png
+  e4678e3457e4dd355d1fc146d7b200b6fac2d4718689a2ae4ab3b1ac676fdfb9  ./img/miniParMain-front.png
+  ae8de478c618e8437039d4593b9e090a88b43199e64390be2e14d4026543f88f  ./img/miniParMain-iso.png
+  8d5e8b8f23899e38440633c1b6af02ac8bcb4df6a808ab772fc334ce0628ea5e  ./miniParMain-bom.csv
+  198a3f0df908c9b72b513648ece49b14bdc848498cf0668f5cbe3c3b9537fe43  ./miniParMain-cpl.csv
+  1fa1a559e2698ee013d21631fdc9186b91ef1db613401940fc8a7fd7cd78a032  ./miniParMain-drc.rpt
+  ca7575906e1b32d9dee9e4c6617d18e53994ee1a6b890323b6c8ba5672eb18e7  ./miniParMain-erc.rpt
+  b6941490474dafdbeb4658b170133a187fb8e7b3b88504f69415dd5780602717  ./miniParMain-ibom.html

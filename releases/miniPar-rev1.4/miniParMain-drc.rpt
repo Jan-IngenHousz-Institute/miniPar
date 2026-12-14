@@ -1,0 +1,36 @@
+** Drc report for miniParMain.kicad_pcb **
+** Created on 2026-12-10T23:42:54 **
+** Report includes: Errors, Warnings, Exclusions **
+
+** Found 4 DRC violations **
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(97.3000 mm, 73.3500 mm): Segment of J1 on B.Silkscreen
+    @(102.6900 mm, 73.4500 mm): Pad MP [<no net>] of J1 on B.Cu
+[silk_over_copper]: Silkscreen clipped by solder mask
+    Local override; warning
+    @(97.3000 mm, 73.3500 mm): Segment of J1 on B.Silkscreen
+    @(97.6100 mm, 73.4500 mm): Pad MP [<no net>] of J1 on B.Cu
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(88.5000 mm, 72.0000 mm): Segment on Edge.Cuts
+    @(95.3000 mm, 73.0000 mm): Segment of J2 on F.Silkscreen
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(88.5000 mm, 72.0000 mm): Segment on Edge.Cuts
+    @(104.7000 mm, 73.0000 mm): Segment of J2 on F.Silkscreen
+
+** Found 0 unconnected pads **
+
+** Found 0 Footprint errors **
+
+** Ignored checks **
+    - Footprint has no courtyard defined
+    - Track endpoint not centered on via
+    - Tuning profile track geometries
+    - Footprint doesn't match symbol's footprint filters
+    - PTH inside courtyard
+    - NPTH inside courtyard
+    - Footprint component type doesn't match footprint pads
+
+** End of Report **

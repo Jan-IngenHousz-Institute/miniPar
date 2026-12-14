@@ -1,0 +1,38 @@
+ERC report (2026-12-10T23:42:55, Encoding UTF8)
+Report includes: Errors, Warnings, Exclusions
+
+***** Sheet /
+[pin_to_pin]: Pins of type Output and Power output are connected
+    ; error
+    @(163.83 mm, 91.44 mm): Symbol U6 Pin 10 [CLKSEL0, Output, Line]
+    @(175.26 mm, 26.67 mm): Symbol #FLG0104 Pin 1 [pwr, Power output, Line]
+[pin_to_pin]: Pins of type Output and Output are connected
+    ; error
+    @(163.83 mm, 96.52 mm): Symbol U6 Pin 14 [H_INTN, Output, Line]
+    @(85.09 mm, 162.56 mm): Symbol U8 Pin 4 [GPIO0/XTAL_32K_P/ADC1_CH0, Output, Line]
+[pin_to_pin]: Pins of type Power output and Power output are connected
+    ; error
+    @(193.04 mm, 26.67 mm): Symbol #FLG0103 Pin 1 [pwr, Power output, Line]
+    @(168.91 mm, 30.48 mm): Symbol U5 Pin 6 [VOUT_1V8, Power output, Line]
+[pin_to_pin]: Pins of type Output and Power output are connected
+    ; error
+    @(194.31 mm, 69.85 mm): Symbol U6 Pin 26 [XOUT32, Output, Line]
+    @(133.35 mm, 42.545 mm): Symbol #FLG0102 Pin 1 [pwr, Power output, Line]
+[endpoint_off_grid]: Symbol pin or wire end off connection grid
+    ; warning
+    @(133.35 mm, 42.545 mm): Symbol #FLG0102 Pin 1 [pwr, Power output, Line]
+[endpoint_off_grid]: Symbol pin or wire end off connection grid
+    ; warning
+    @(133.35 mm, 44.45 mm): Vertical Wire, length 1.905 mm
+[multiple_net_names]: Both BOOT and reset_BNO are attached to the same items; BOOT will be used in the netlist
+    ; warning
+    @(148.59 mm, 182.88 mm): Global Label 'BOOT'
+    @(154.94 mm, 184.15 mm): Global Label 'reset_BNO'
+
+ ** ERC messages: 7  Errors 4  Warnings 3
+
+ ** Ignored checks:
+    - Global label only appears once in the schematic
+    - Four connection points are joined together
+    - SPICE model issue
+    - Assigned footprint doesn't match footprint filters
