@@ -11,6 +11,7 @@ Firmware/.cache/
 __pycache__/
 Scripts/calibration-spec-par-as7343/data
 new_calibration_miniPAR/data/*
+calibration-miniQin-AS7343/data/
 Scripts/data/*
 dist/
 node_modules/
