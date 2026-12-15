@@ -5,6 +5,7 @@
 #include "app/spectrometer_api.h"
 #include "app/bme280_api.h"
 #include "app/bno086_api.h"
+#include "app/board_config.h"
 #include "app/device_config.h"
 #include <esp_system.h>
 
@@ -384,8 +385,13 @@ static void printRawBno086Debug() {
   const Bno086Diagnostics &d = bno086Diagnostics();
   Serial.print(F("available="));      Serial.print(bno086.available() ? 1 : 0);
   Serial.print(F(",begin="));         Serial.print(bno086BeginResultKey(d.begin_result));
+  Serial.print(F(",board_interface=")); Serial.print(boardInterface());
+  Serial.print(F(",int_pin="));       Serial.print(bno086IntPin());
+  Serial.print(F(",reset_pin="));     Serial.print(bno086ResetPin());
   Serial.print(F(",reset_attempts=")); Serial.print(d.reset_attempts);
   Serial.print(F(",chip_resets="));   Serial.print(d.chip_resets);
+  Serial.print(F(",nrst_pulses="));   Serial.print(d.nrst_pulses);
+  Serial.print(F(",nrst_int_ms="));   Serial.print(d.nrst_int_ms);
   Serial.print(F(",int="));           Serial.print(bno086IntPinLevel());
   Serial.print(F(",spi_writes="));    Serial.print(d.spi_writes);
   Serial.print(F(",wake_timeouts=")); Serial.print(d.wake_timeouts);
@@ -444,6 +450,95 @@ static void printRawBno086Reading(const Bno086Reading &r) {
   if (r.gravity_valid) Serial.print(r.gravity_y, 4);
   Serial.print(',');
   if (r.gravity_valid) Serial.print(r.gravity_z, 4);
+}
+
+static void printRawBno086Reset() {
+  const uint32_t start = millis();
+  const Bno086ResetResult result = bno086.hardReset();
+  const uint32_t total_ms = millis() - start;
+  Serial.print(F("result="));    Serial.print(bno086ResetResultKey(result));
+  Serial.print(F(",available=")); Serial.print(bno086.available() ? 1 : 0);
+  Serial.print(F(",begin="));    Serial.print(bno086BeginResultKey(bno086Diagnostics().begin_result));
+  Serial.print(F(",int_ms="));
+  Serial.print(result == Bno086ResetResult::NoResetPin ? -1 : bno086Diagnostics().nrst_int_ms);
+  Serial.print(F(",total_ms=")); Serial.print(total_ms);
+}
+
+// ---------------------------------------------------------------------------
+// Board identity (board_config.h)
+// ---------------------------------------------------------------------------
+
+static void printBoardJson() {
+  Serial.print(F("{\"board\":{\"tag\":\""));
+  Serial.print(boardTag()); // set_board only stores [A-Za-z0-9._-]
+  Serial.print(F("\",\"interface\":"));
+  Serial.print(boardInterface());
+  Serial.print(F(",\"stored\":"));
+  Serial.print(boardInterfaceStored() ? F("true") : F("false"));
+  Serial.print(F(",\"known\":"));
+  Serial.print(boardInterfaceKnown() ? F("true") : F("false"));
+  const BoardPins *pins = boardPins();
+  Serial.print(F(",\"bno_int_pin\":"));
+  Serial.print(pins ? pins->bno_int : -1);
+  Serial.print(F(",\"bno_reset_pin\":"));
+  Serial.print(pins ? pins->bno_reset : -1);
+  Serial.print(F("}}"));
+}
+
+static void printBoardRaw() {
+  const BoardPins *pins = boardPins();
+  Serial.print(F("tag="));         Serial.print(boardTag());
+  Serial.print(F(",interface="));  Serial.print(boardInterface());
+  Serial.print(F(",stored="));     Serial.print(boardInterfaceStored() ? 1 : 0);
+  Serial.print(F(",known="));      Serial.print(boardInterfaceKnown() ? 1 : 0);
+  Serial.print(F(",bno_int_pin=")); Serial.print(pins ? pins->bno_int : -1);
+  Serial.print(F(",bno_reset_pin=")); Serial.print(pins ? pins->bno_reset : -1);
+}
+
+// set_board,<tag>,<interface>: stores both for the next boot.
+static void handleSetBoard(const String &cmd, bool jsonMode) {
+  const int c1 = cmd.indexOf(',');
+  const int c2 = (c1 > 0) ? cmd.indexOf(',', c1 + 1) : -1;
+  if (c1 < 0 || c2 < 0) {
+    if (jsonMode) Serial.print(F("{\"board\":{\"error\":\"missing_args\"}}"));
+    else Serial.print(F("error:missing_args"));
+    return;
+  }
+  String tag = cmd.substring(c1 + 1, c2);
+  String iface = cmd.substring(c2 + 1);
+  tag.trim();
+  iface.trim();
+  const long interface = iface.length() > 0 && isDigit(iface[0]) ? iface.toInt() : -1;
+  const BoardSetResult result = boardSet(tag.c_str(), interface);
+  if (result != BoardSetResult::Ok) {
+    if (jsonMode) {
+      Serial.print(F("{\"board\":{\"error\":\""));
+      Serial.print(boardSetResultKey(result));
+      Serial.print(F("\"}}"));
+    } else {
+      Serial.print(F("error:"));
+      Serial.print(boardSetResultKey(result));
+    }
+    return;
+  }
+  const bool known = boardInterfaceIsKnown(interface);
+  if (jsonMode) {
+    Serial.print(F("{\"board\":{\"stored\":{\"tag\":\""));
+    Serial.print(tag);
+    Serial.print(F("\",\"interface\":"));
+    Serial.print(interface);
+    Serial.print(F(",\"known\":"));
+    Serial.print(known ? F("true") : F("false"));
+    Serial.print(F("},\"applies\":\"after_reboot\"}}"));
+  } else {
+    Serial.print(F("stored,tag="));
+    Serial.print(tag);
+    Serial.print(F(",interface="));
+    Serial.print(interface);
+    Serial.print(F(",known="));
+    Serial.print(known ? 1 : 0);
+    Serial.print(F(",reboot to apply"));
+  }
 }
 
 static bool printRawBno086GetReading() {
@@ -563,9 +658,27 @@ bool handleJsonProtocol(const String &json) {
 bool handleCommandText(const String &cmd, bool jsonMode) {
   if (cmd == "hello") {
     if (jsonMode) {
-      Serial.print(F("{\"device\":\"" DEVICE_PRODUCT_NAME "\",\"version\":\"" DEVICE_VERSION "\"}"));
+      Serial.print(F("{\"device\":\"" DEVICE_PRODUCT_NAME "\",\"version\":\"" DEVICE_VERSION "\",\"board\":\""));
+      Serial.print(boardTag());
+      Serial.print(F("\",\"board_interface\":"));
+      Serial.print(boardInterface());
+      Serial.print('}');
     } else {
-      Serial.print(F(DEVICE_PRODUCT_NAME "," DEVICE_VERSION "," DEVICE_FIRMWARE_VERSION_STR));
+      // Fields appended at the end, so readers of the first three still work.
+      Serial.print(F(DEVICE_PRODUCT_NAME "," DEVICE_VERSION "," DEVICE_FIRMWARE_VERSION_STR ","));
+      Serial.print(boardTag());
+      Serial.print(',');
+      Serial.print(boardInterface());
+    }
+
+  } else if (cmd.startsWith("set_board")) {
+    handleSetBoard(cmd, jsonMode);
+
+  } else if (cmd == "get_board") {
+    if (jsonMode) {
+      printBoardJson();
+    } else {
+      printBoardRaw();
     }
 
   } else if (cmd == "battery") {
@@ -953,6 +1066,13 @@ bool handleCommandText(const String &cmd, bool jsonMode) {
       cmd_bno086_debug();
     } else {
       printRawBno086Debug();
+    }
+
+  } else if (cmd == "bno_reset") {
+    if (jsonMode) {
+      cmd_bno086_reset();
+    } else {
+      printRawBno086Reset();
     }
 
   } else if (cmd == "bno_status") {

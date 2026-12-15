@@ -5,6 +5,7 @@
 #include "app/bme280_api.h"
 #include "app/bno086_api.h"
 #include "app/led_status.h"
+#include "app/board_config.h"
 #include "app/device_config.h"
 
 
@@ -34,6 +35,8 @@ void setup() {
   Wire.begin(DEVICE_I2C_SDA_PIN, DEVICE_I2C_SCL_PIN);
 
   loadpref();
+  boardLoad(); // before initBno086(): the BNO pins depend on the board
+  boardPrintBanner();
   initSpectrometer();
   initBme280();
   initBno086(); // optional — safe no-op if no BNO086 is populated on this board

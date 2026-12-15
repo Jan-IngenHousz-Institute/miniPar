@@ -65,6 +65,14 @@ enum class Bno086BeginResult : uint8_t {
   Ok         = 1,
   NoAnswer   = 2, // SPI: the BNO never answered WAKE (not fitted, or stuck)
   InitFailed = 3, // the bus answered, but the SH2 session or product-ID query failed
+  UnknownBoard = 4, // the stored firmware interface has no pin map here; pins left alone
+};
+
+// What bno_reset did.
+enum class Bno086ResetResult : uint8_t {
+  Ok          = 0,
+  NoResetPin  = 1, // this board's NRST isn't wired to the ESP (interface 1 = rev 1.3)
+  BeginFailed = 2, // the reset pulse went out, but the new session didn't start
 };
 
 // Counters since boot, read by bno_debug. Cheap enough to keep in every
@@ -75,6 +83,8 @@ struct Bno086Diagnostics {
   Bno086BeginResult begin_result = Bno086BeginResult::NotRun;
   uint8_t  reset_attempts = 0; // SPI soft-reset tries at begin(); >1 means WAKE was ignored at first
   uint32_t chip_resets    = 0; // BNO resets seen after begin() (brown-out, watchdog, ...)
+  uint32_t nrst_pulses    = 0; // hardware resets sent on NRST (boards with NRST on the ESP)
+  int32_t  nrst_int_ms    = -1; // last NRST pulse: ms from release to INT, -1 = none or no INT
 
   // SPI transport (always 0 on I2C).
   uint32_t spi_writes     = 0;
@@ -113,12 +123,23 @@ protected:
 // response, never a crash.
 class Bno086Sensor {
 public:
-  Bno086Sensor() : bno_(BNO086_RESET_PIN) {}
+  // The library gets no reset pin (-1): its own reset drives the pin high,
+  // and on rev 1.4 NRST shares GPIO9 with the ESP's boot strap. begin() pulses
+  // NRST open-drain itself on boards that wire it.
+  Bno086Sensor() : bno_(-1) {}
 
   // Probes the configured bus (I2C by default; SPI when BNO086_USE_SPI=1 in
-  // device_config.h) and initializes the chip if found. Safe to call when no
-  // BNO086 is fitted — returns false, available() stays false.
+  // device_config.h) and initializes the chip if found. On SPI the INT and
+  // NRST pins come from the board's firmware interface (board_config.h); on a
+  // board with NRST wired, the BNO gets a hardware reset first. Safe to call
+  // when no BNO086 is fitted — returns false, available() stays false. Safe to
+  // call again: it closes the previous SH2 session first.
   bool begin();
+
+  // Hardware-resets the BNO on NRST and starts a new session, keeping the
+  // set of enabled reports (each back at the default 20 Hz). For bring-up and
+  // for a BNO that stopped answering.
+  Bno086ResetResult hardReset();
   bool available() const { return available_; }
 
   // Enables/disables one SH2 report at the given output interval. SH2 has no
@@ -194,6 +215,7 @@ void cmd_bno086_clear_tare();
 void cmd_bno086_save_calibration();
 void cmd_bno086_set_cal(int argc, const char *argv[]);
 void cmd_bno086_debug();
+void cmd_bno086_reset();
 
 // Raw-mode helpers (no printing) for commands.cpp's plain-text protocol.
 bool bno086ReadRaw(Bno086Reading *out);
@@ -205,4 +227,7 @@ bool bno086SaveCalibrationRaw();
 bool bno086SetCalRaw(bool accel, bool gyro, bool mag);
 const Bno086Diagnostics &bno086Diagnostics();
 const char *bno086BeginResultKey(Bno086BeginResult result);
-int bno086IntPinLevel(); // SPI INT line now (0 = asserted), or -1 on I2C
+int bno086IntPinLevel(); // SPI INT line now (0 = asserted), or -1 on I2C or no pin map
+const char *bno086ResetResultKey(Bno086ResetResult result);
+int bno086IntPin();   // INT pin in use, -1 before begin(), on I2C or with no pin map
+int bno086ResetPin(); // NRST pin in use, -1 when not wired to the ESP

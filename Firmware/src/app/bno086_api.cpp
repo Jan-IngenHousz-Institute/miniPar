@@ -4,6 +4,7 @@
 #endif
 #include <math.h>
 #include "app/bno086_api.h"
+#include "app/board_config.h"
 
 namespace {
 
@@ -55,7 +56,16 @@ int reportIndexFor(uint8_t sensor_id) {
   return -1;
 }
 
+// The SHTP layer has a single session slot, taken by every sh2_open(). A second
+// begin() (bno_reset) has to free it with sh2_close() first, but sh2_close()
+// on a session that was never opened dereferences null, hence this flag.
+bool s_sh2_opened = false;
+
 #if BNO086_USE_SPI
+// Board-specific pins, set by begin() from the firmware interface.
+int8_t s_int_pin   = -1;
+int8_t s_reset_pin = -1;
+
 // The library's own SPI HAL functions; the wrappers below call through to them.
 int (*s_lib_spi_write)(sh2_Hal_t *, uint8_t *, unsigned) = nullptr;
 int (*s_lib_spi_read)(sh2_Hal_t *, uint8_t *, unsigned, uint32_t *) = nullptr;
@@ -67,7 +77,30 @@ constexpr uint32_t kWakeTimeoutUs = 50000;
 constexpr uint8_t  kSoftResetAttempts = 5;
 constexpr uint32_t kSoftResetRetryMs  = 100;
 
-bool intAsserted() { return digitalRead(BNO086_SPI_INT_PIN) == LOW; }
+bool intAsserted() { return digitalRead(s_int_pin) == LOW; }
+
+// NRST low time: the BNO needs 10 ns (BNO08X datasheet p. 47, Fig. 6-8); 10 ms
+// is what the Adafruit library uses.
+constexpr uint32_t kNrstLowMs = 10;
+// The BNO asserts INT at least 90 ms after NRST rises (t1, same page).
+constexpr uint32_t kNrstIntTimeoutMs = 500;
+
+// Hardware reset on NRST. Open-drain: the pin only ever pulls low, because on
+// rev 1.4 NRST is the ESP's GPIO9 boot strap; R12 pulls it back up on release.
+// Returns ms from release until the BNO asserts INT, or -1 if it never does.
+int32_t pulseNrst() {
+  pinMode(s_reset_pin, OUTPUT_OPEN_DRAIN);
+  digitalWrite(s_reset_pin, LOW);
+  delay(kNrstLowMs);
+  pinMode(s_reset_pin, INPUT);
+  g_diag.nrst_pulses++;
+  const uint32_t start = millis();
+  while (millis() - start < kNrstIntTimeoutMs) {
+    if (intAsserted()) return static_cast<int32_t>(millis() - start);
+    delay(1);
+  }
+  return -1;
+}
 
 // SPI mode: the host pulls PS0/WAKE low to ask the BNO to assert INT, which
 // is the BNO's signal that it's ready for a transfer. WAKE goes back high once
@@ -108,7 +141,9 @@ int spiReadIfPending(sh2_Hal_t *self, uint8_t *buf, unsigned len, uint32_t *t_us
 
 // SHTP packet: 5-byte length, channel 1 (executable), seq 0, command 1 (reset).
 // The library's I2C open() sends the same packet; its SPI open() only toggles
-// NRST, which PCB rev 1.3 doesn't connect to the ESP.
+// NRST, which rev 1.3 doesn't connect to the ESP (and which the library would
+// drive high; see the Bno086Sensor constructor). It is sent on rev 1.4 too,
+// after the NRST pulse, so both boards start the session the same way.
 constexpr uint32_t kSoftResetBootMs = 300; // same settle time the I2C open() uses
 
 // Soft-resets the BNO before the SH2 session opens. The SH2 driver only learns
@@ -145,6 +180,7 @@ int spiOpenWithSoftReset(sh2_Hal_t *self) {
 } // namespace
 
 bool Bno086Driver::_init(int32_t sensor_id) {
+  s_sh2_opened = true; // the base _init() always reaches sh2_open()
 #if BNO086_USE_SPI
   // begin_SPI() has just put the library's SPI HAL into _HAL; swap in the
   // wrappers before the base _init() opens the SH2 session through it.
@@ -164,17 +200,37 @@ bool Bno086Sensor::begin() {
   memset(report_enabled_, 0, sizeof(report_enabled_));
   last_ = Bno086Reading();
 
+  if (s_sh2_opened) {
+    sh2_close();
+    s_sh2_opened = false;
+  }
+
 #if BNO086_USE_SPI
+  const BoardPins *pins = boardPins();
+  if (!pins) {
+    // A board newer than this firmware: its pins may differ, so touch none.
+    g_diag.begin_result = Bno086BeginResult::UnknownBoard;
+    return false;
+  }
+  s_int_pin = pins->bno_int;
+  s_reset_pin = pins->bno_reset;
+
   // PS0/WAKE idles high: it selects SPI at BNO reset, and pulling it low
   // would mean "wake up" to the chip.
   pinMode(BNO086_SPI_WAKE_PIN, OUTPUT);
   digitalWrite(BNO086_SPI_WAKE_PIN, HIGH);
+  pinMode(s_int_pin, INPUT_PULLUP);
 
   // Start the bus on the board's pins before the driver does. Its internal
   // SPI.begin() is then a no-op; otherwise it would use the ESP32-C3 default
   // pins (SCK=GPIO4) and take over the I2C SCL line.
   SPI.begin(BNO086_SPI_SCK_PIN, BNO086_SPI_MISO_PIN, BNO086_SPI_MOSI_PIN, BNO086_SPI_CS_PIN);
-  if (!bno_.begin_SPI(BNO086_SPI_CS_PIN, BNO086_SPI_INT_PIN, &SPI)) {
+
+  // Where NRST is wired (rev 1.4), start from a hardware reset. PS0/WAKE is
+  // already high, so the BNO comes back up in SPI mode.
+  if (s_reset_pin >= 0) g_diag.nrst_int_ms = pulseNrst();
+
+  if (!bno_.begin_SPI(BNO086_SPI_CS_PIN, s_int_pin, &SPI)) {
     // spiOpenWithSoftReset() has already set NoAnswer if WAKE got no reply.
     if (g_diag.begin_result != Bno086BeginResult::NoAnswer) {
       g_diag.begin_result = Bno086BeginResult::InitFailed;
@@ -206,6 +262,29 @@ bool Bno086Sensor::begin() {
   setReportEnabled(Bno086Report::Magnetometer, true);
 
   return true;
+}
+
+Bno086ResetResult Bno086Sensor::hardReset() {
+#if BNO086_USE_SPI
+  const BoardPins *pins = boardPins();
+  if (!pins || pins->bno_reset < 0) return Bno086ResetResult::NoResetPin;
+
+  bool keep[kBno086ReportCount];
+  memcpy(keep, report_enabled_, sizeof(keep));
+  const bool had_session = available_;
+
+  if (!begin()) return Bno086ResetResult::BeginFailed; // begin() sends the NRST pulse
+
+  // begin() switched the default reports back on; restore the set from before.
+  if (had_session) {
+    for (uint8_t i = 0; i < kBno086ReportCount; i++) {
+      if (keep[i] != report_enabled_[i]) setReportEnabled(static_cast<Bno086Report>(i), keep[i]);
+    }
+  }
+  return Bno086ResetResult::Ok;
+#else
+  return Bno086ResetResult::NoResetPin;
+#endif
 }
 
 bool Bno086Sensor::setReportEnabled(Bno086Report report, bool enabled, uint32_t interval_ms) {
@@ -389,17 +468,35 @@ const char *bno086BeginResultKey(Bno086BeginResult result) {
   case Bno086BeginResult::Ok:         return "ok";
   case Bno086BeginResult::NoAnswer:   return "no_answer";
   case Bno086BeginResult::InitFailed: return "init_failed";
+  case Bno086BeginResult::UnknownBoard: return "unknown_board";
+  }
+  return "unknown";
+}
+
+const char *bno086ResetResultKey(Bno086ResetResult result) {
+  switch (result) {
+  case Bno086ResetResult::Ok:          return "ok";
+  case Bno086ResetResult::NoResetPin:  return "no_reset_pin";
+  case Bno086ResetResult::BeginFailed: return "begin_failed";
   }
   return "unknown";
 }
 
 int bno086IntPinLevel() {
 #if BNO086_USE_SPI
-  return digitalRead(BNO086_SPI_INT_PIN);
+  return s_int_pin >= 0 ? digitalRead(s_int_pin) : -1;
 #else
   return -1;
 #endif
 }
+
+#if BNO086_USE_SPI
+int bno086IntPin() { return s_int_pin; }
+int bno086ResetPin() { return s_reset_pin; }
+#else
+int bno086IntPin() { return -1; }
+int bno086ResetPin() { return -1; }
+#endif
 
 // ---------------------------------------------------------------------------
 // Command-layer entry points — JSON output
@@ -606,8 +703,13 @@ void cmd_bno086_debug() {
   Serial.print(bno086.available() ? F("true") : F("false"));
   Serial.print(F(",\"begin\":\""));
   Serial.print(bno086BeginResultKey(d.begin_result));
-  Serial.print(F("\",\"reset_attempts\":")); Serial.print(d.reset_attempts);
+  Serial.print(F("\",\"board_interface\":")); Serial.print(boardInterface());
+  Serial.print(F(",\"int_pin\":"));         Serial.print(bno086IntPin());
+  Serial.print(F(",\"reset_pin\":"));       Serial.print(bno086ResetPin());
+  Serial.print(F(",\"reset_attempts\":")); Serial.print(d.reset_attempts);
   Serial.print(F(",\"chip_resets\":"));     Serial.print(d.chip_resets);
+  Serial.print(F(",\"nrst_pulses\":"));     Serial.print(d.nrst_pulses);
+  Serial.print(F(",\"nrst_int_ms\":"));     Serial.print(d.nrst_int_ms);
   Serial.print(F(",\"int\":"));             Serial.print(bno086IntPinLevel());
   Serial.print(F(",\"spi_writes\":"));      Serial.print(d.spi_writes);
   Serial.print(F(",\"wake_timeouts\":"));   Serial.print(d.wake_timeouts);
@@ -628,4 +730,21 @@ void cmd_bno086_debug() {
   Serial.print(F("\"other\":"));
   Serial.print(d.other_events);
   Serial.print(F("}}}"));
+}
+
+void cmd_bno086_reset() {
+  const uint32_t start = millis();
+  const Bno086ResetResult result = bno086.hardReset();
+  const uint32_t total_ms = millis() - start;
+  Serial.print(F("{\"bno_reset\":{\"result\":\""));
+  Serial.print(bno086ResetResultKey(result));
+  Serial.print(F("\",\"available\":"));
+  Serial.print(bno086.available() ? F("true") : F("false"));
+  Serial.print(F(",\"begin\":\""));
+  Serial.print(bno086BeginResultKey(g_diag.begin_result));
+  Serial.print(F("\",\"int_ms\":"));
+  Serial.print(result == Bno086ResetResult::NoResetPin ? -1 : g_diag.nrst_int_ms);
+  Serial.print(F(",\"total_ms\":"));
+  Serial.print(total_ms);
+  Serial.print(F("}}"));
 }
