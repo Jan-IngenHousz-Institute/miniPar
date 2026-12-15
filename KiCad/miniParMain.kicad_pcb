@@ -5912,7 +5912,7 @@
 				)
 			)
 		)
-		(property "Value" "LED"
+		(property "Value" "QBLP631-IW"
 			(at 0 1.65 0)
 			(layer "F.Fab")
 			(uuid "d92a2387-5edd-4dc5-a711-5d1cc33bad65")
@@ -5923,7 +5923,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://nl.mouser.com/ProductDetail/ams-OSRAM/LS-R976-NR-1?qs=K5ta8V%252BWhtZhvCAe1sTZFg%3D%3D"
+		(property "Datasheet" "https://www.qt-brightek.com/datasheet/QBLP631_series.pdf"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
@@ -5935,11 +5935,47 @@
 				)
 			)
 		)
-		(property "Description" "LS R976-NR-1"
+		(property "Description" "LED WHITE DIFFUSED 0805 SMD"
 			(at 0 0 0)
 			(layer "F.Fab")
 			(hide yes)
 			(uuid "7f2fa584-4c3b-497d-97af-758740eb164c")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Manufacturer_Part_Number" "QBLP631-IW"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "29f0a4cd-84e3-4a6f-9eb4-b787ca5dc1fa")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Manufacturer" "QT Brightek (QTB)"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "4a06e2e1-d385-4df9-a328-116f0fd8e005")
+			(effects
+				(font
+					(size 1.27 1.27)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "DigiKey" "1516-1085-1-ND"
+			(at 0 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "88fc5ccf-d59e-4979-8990-4ba0d6cafb2c")
 			(effects
 				(font
 					(size 1.27 1.27)

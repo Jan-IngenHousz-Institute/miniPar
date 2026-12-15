@@ -11315,7 +11315,7 @@
 				)
 			)
 		)
-		(property "Value" "LED"
+		(property "Value" "QBLP631-IW"
 			(at 258.1275 34.29 0)
 			(show_name no)
 			(do_not_autoplace no)
@@ -11336,7 +11336,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://nl.mouser.com/ProductDetail/ams-OSRAM/LS-R976-NR-1?qs=K5ta8V%252BWhtZhvCAe1sTZFg%3D%3D"
+		(property "Datasheet" "https://www.qt-brightek.com/datasheet/QBLP631_series.pdf"
 			(at 256.54 39.37 0)
 			(hide yes)
 			(show_name no)
@@ -11347,7 +11347,40 @@
 				)
 			)
 		)
-		(property "Description" "LS R976-NR-1"
+		(property "Description" "LED WHITE DIFFUSED 0805 SMD"
+			(at 256.54 39.37 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Manufacturer_Part_Number" "QBLP631-IW"
+			(at 256.54 39.37 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Manufacturer" "QT Brightek (QTB)"
+			(at 256.54 39.37 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "DigiKey" "1516-1085-1-ND"
 			(at 256.54 39.37 0)
 			(hide yes)
 			(show_name no)
