@@ -25,9 +25,9 @@
 
 ## Ordered from
 
-- Fab:
+- Fab: AISLER, 12 boards, ordered in the week of 2026-12-07
 - Assembly:
-- Parts:
+- Parts: rev 1.3 prototype stock (not in it: J1 Molex 5034800800, FFC cable and adapter, R1/R9 510R)
 
 ## Measured
 

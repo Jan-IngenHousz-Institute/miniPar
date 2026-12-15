@@ -11,3 +11,7 @@ Firmware/.cache/
 
 # plot caches of the KiCad render scripts
 KiCad/renders/**/_svg/
+# images composed for Linear tickets
+KiCad/renders/**/_linear/
+# manufacturer datasheets: local copies only, the repo is public
+docs/datasheets/
