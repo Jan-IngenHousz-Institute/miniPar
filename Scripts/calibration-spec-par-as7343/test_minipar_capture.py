@@ -27,9 +27,13 @@ matplotlib.use('Agg')
 import lr1b  # noqa: E402
 import minipar_capture as cap  # noqa: E402
 
-AS7343_NAMES = ['fz_450', 'fy_555', 'fxl_600', 'nir', 'vis_tl_0', 'vis_br_0', 'f2_425',
-                'f3_475', 'f4_515', 'f6_640', 'vis_tl_1', 'vis_br_1', 'f1_405', 'f7_690',
-                'f8_745', 'f5_550', 'vis_tl_2', 'vis_br_2']
+# As the firmware names them, and as the capture script saves them.
+FIRMWARE_NAMES = ['fz_450', 'fy_555', 'fxl_600', 'nir', 'vis_tl_0', 'vis_br_0', 'f2_425',
+                  'f3_475', 'f4_515', 'f6_640', 'vis_tl_1', 'vis_br_1', 'f1_405', 'f7_690',
+                  'f8_745', 'f5_550', 'vis_tl_2', 'vis_br_2']
+AS7343_NAMES = ['fz_450', 'fy_555', 'fxl_600', 'nir', 'clear_0', 'fd_0', 'f2_425',
+                'f3_475', 'f4_515', 'f6_640', 'clear_1', 'fd_1', 'f1_405', 'f7_690',
+                'f8_745', 'f5_550', 'clear_2', 'fd_2']
 AS7341_NAMES = ['f1_415', 'f2_445', 'f3_480', 'f4_515', 'f5_555', 'f6_590', 'f7_630',
                 'f8_680', 'clear', 'nir']
 
@@ -46,12 +50,21 @@ def fast_minipar(monkeypatch):
 # =========================================================================================
 
 class FakeFirmware:
-    """Serial-port stand-in answering in LINE and JSON mode like the miniPAR firmware."""
+    """Serial-port stand-in answering in LINE and JSON mode like the miniPAR firmware.
+
+    Like the AS7343 on firmware 1.06, its saturation flag describes the reading before, and
+    a saturated channel stops one count short of full scale.
+    """
 
     def __init__(self, model='AS7343', light=50.0, mac='3C:DC:75:0C:04:F4', firmware='1.06',
-                 has_sat=True, noise_lines=False, analog_limit=None, spec_error=None):
+                 has_sat=True, noise_lines=False, analog_limit=None, spec_error=None,
+                 gain_error=None, stall_at=()):
         self.model = model
-        self.names = AS7343_NAMES if model == 'AS7343' else AS7341_NAMES
+        self.names = FIRMWARE_NAMES if model == 'AS7343' else AS7341_NAMES
+        self.gain_error = gain_error or {}  # gain register -> real gain / nominal gain
+        self.flag_before = 'none'           # what the next spec_raw reports
+        self.stall_at, self.frames = set(stall_at), 0   # JSON replies that get stuck halfway
+        self._stuck = b''
         self.shape = np.linspace(0.3, 1.0, len(self.names))   # brightest channel = 1.0
         self.light = light                  # counts per (gain x ms) on the brightest channel
         self.analog_limit = analog_limit    # light x gain above which ASAT fires
@@ -113,7 +126,8 @@ class FakeFirmware:
             if c == '\n':
                 cmd = self._rx.strip()
                 if cmd:
-                    self._tx += self._line(cmd).encode()
+                    self._tx += self._stuck + self._line(cmd).encode()
+                    self._stuck = b''
                 self._tx += b'\r\n'
                 self._reset()
         elif self._mode == 'json':
@@ -124,7 +138,13 @@ class FakeFirmware:
                 self._bracket += {'[': 1, ']': -1}.get(c, 0)
             self._prev = c
             if not self._in_string and self._brace == 0 and self._bracket == 0:
-                self._tx += self._json(self._rx.strip()).encode()
+                reply = self._json(self._rx.strip()).encode()
+                self.frames += 1
+                self._tx += self._stuck
+                self._stuck = b''
+                if self.frames in self.stall_at:
+                    reply, self._stuck = reply[:200], reply[200:]
+                self._tx += reply
                 self._reset()
 
     def _line(self, cmd):
@@ -150,9 +170,12 @@ class FakeFirmware:
     def reading(self):
         tint_ms = (self.atime + 1) * (self.astep + 1) * 2.78e-3
         fs = min(65535, (self.atime + 1) * (self.astep + 1))
-        gain_x = cap.gain_multiplier(self.gain)
-        counts = np.minimum(np.round(self.light * self.shape * gain_x * tint_ms), fs).astype(int)
+        gain_x = cap.gain_multiplier(self.gain) * self.gain_error.get(self.gain, 1.0)
+        top = fs - 1 if self.model == 'AS7343' else fs
+        counts = np.minimum(np.round(self.light * self.shape * gain_x * tint_ms), top).astype(int)
         analog = self.analog_limit is not None and self.light * gain_x > self.analog_limit
+        if self.model == 'AS7343' and counts.max() >= top:
+            analog = True
         mask = 0
         digital = False
         if self.model == 'AS7341':
@@ -171,6 +194,8 @@ class FakeFirmware:
             if self.spec_error:
                 return '{"spectrometer":{"error":"' + self.spec_error + '"}}'
             counts, mask, kind, _ = self.reading()
+            if self.model == 'AS7343':
+                kind, self.flag_before = self.flag_before, kind
             channels = ','.join(f'"{n}":{int(v)}' for n, v in zip(self.names, counts))
             return ('{"spectrometer":{"model":"' + self.model + '","channels":{' + channels
                     + '},"saturated":' + ('true' if kind != 'none' else 'false')
@@ -243,6 +268,26 @@ def test_as7341_ten_channels_and_digital_flag():
     assert reading.clipped
 
 
+def test_reply_stuck_halfway_is_asked_again(monkeypatch):
+    monkeypatch.setattr(cap.MiniPar, 'STALL_S', 0.05)
+    dev, fw = make_minipar(light=5.0)
+    dev.configure(29, 599, 6)
+    fw.stall_at = {fw.frames + 1, fw.frames + 4}
+    readings = [dev.sample() for _ in range(5)]
+    assert dev.lost_replies == 2
+    assert all(np.array_equal(r.counts, readings[0].counts) for r in readings)
+    assert all(r.gain == 6 for r in readings)
+
+
+def test_miniPAR_that_stays_silent_is_an_error(monkeypatch):
+    monkeypatch.setattr(cap.MiniPar, 'STALL_S', 0.02)
+    dev, fw = make_minipar()
+    monkeypatch.setattr(fw, '_json', lambda text: '')
+    with pytest.raises(cap.InstrumentError, match='did not answer'):
+        dev.sample()
+    assert dev.lost_replies == cap.MiniPar.RETRIES + 1
+
+
 def test_old_firmware_without_spec_sat_is_refused():
     dev, _ = make_minipar(has_sat=False)
     with pytest.raises(cap.InstrumentError, match='does not report saturation'):
@@ -275,8 +320,24 @@ def test_channel_wavelengths():
     assert cap.channel_wavelength('f3_475') == 475
     assert cap.channel_wavelength('fxl_600') == 600
     assert cap.channel_wavelength('nir', 'AS7343') == 855
-    assert cap.channel_wavelength('vis_tl_0') is None
+    assert cap.channel_wavelength('clear_0') is None and cap.channel_wavelength('fd_0') is None
     assert cap.channel_wavelength('clear') is None
+
+
+def test_firmware_names_are_replaced_by_what_the_channels_are():
+    assert [cap.channel_name(n, 'AS7343') for n in FIRMWARE_NAMES] == AS7343_NAMES
+    assert [cap.channel_name(n, 'AS7343') for n in AS7343_NAMES] == AS7343_NAMES
+    assert [cap.channel_name(n, 'AS7341') for n in AS7341_NAMES] == AS7341_NAMES
+
+
+def test_first_saturated_reading_counts_as_clipped_without_its_flag():
+    dev, fw = make_minipar(light=50.0)
+    dev.configure(29, 599, 0)
+    assert not dev.sample().clipped
+    fw.gain = 12
+    reading = dev.sample()
+    assert reading.sat_kind == 'none' and reading.peak == reading.full_scale - 1
+    assert reading.clipped
 
 
 # =========================================================================================
@@ -307,6 +368,53 @@ def test_autogain_lands_in_band_from_every_start(light):
             # the unclipped gain nearest 80 %: 57-95 %, or 47-57 % when one step up clips
             assert 0.47 <= fraction < 0.95, (light, start, result)
             assert result.limit == ''
+
+
+def test_autogain_ignores_the_flag_of_the_reading_before():
+    # The failure in daylight: the light saturates the gain in use, auto-gain drops to 0.5x,
+    # and the reading there, at 1.4 % of range, still carries the old flag.
+    light = 0.0144 * FS / (0.5 * TINT_MS)       # 92 % of range at 32x
+    for start in (0, 1, 2, 3, 4):
+        dev, fw = make_minipar(light=light)
+        dev.configure(29, 599, 10)
+        dev.sample()
+        assert fw.flag_before == 'analog'
+        result = cap.autogain_minipar(dev, start)
+        assert result.gain == 6 and result.limit == '', (start, result)
+
+
+@pytest.mark.parametrize('start', range(13))
+def test_autogain_gain_does_not_depend_on_where_it_starts(start):
+    dev, _ = make_minipar(light=10.4)
+    dev.configure(29, 599, start)
+    assert cap.autogain_minipar(dev, start).gain == 6
+
+
+def test_gain_step_finds_the_real_gain():
+    # Registers 3 and below read 3 % more than nominal, as on the bench.
+    dev, _ = make_minipar(light=30.0, gain_error={g: 1.03 for g in range(4)})
+    dev.configure(89, 599, 4)
+    step = cap.measure_gain_step(dev, dev.sample().counts)
+    assert step['gain'] == 3 and step['gain_x'] == 4.0 and dev.gain == 4
+    assert step['ratio_fd'] == pytest.approx(1 / 1.03, abs=1e-3)
+    assert step['ratio_clear'] == pytest.approx(1 / 1.03, abs=1e-3)
+    assert step['drift'] == 0 and list(step['channels']) == AS7343_NAMES
+
+
+def test_gain_step_cancels_a_slow_drift():
+    dev = FakeDev('a', lambda n: 20.0 * (1 + 0.005 * n))
+    dev.set_gain_and_sample(5)
+    step = cap.measure_gain_step(dev, dev.sample().counts)
+    assert step['ratio_fd'] == pytest.approx(1.0, abs=1e-3)
+    assert step['drift'] == pytest.approx(0.01, abs=1e-3)
+
+
+def test_gain_step_at_the_lowest_gain_goes_up_or_is_left_out():
+    for fraction, expected in ((0.3, 1), (0.7, None)):
+        dev, _ = make_minipar(light=fraction * FS / (0.5 * TINT_MS))
+        dev.configure(29, 599, 0)
+        step = cap.measure_gain_step(dev, dev.sample().counts)
+        assert (step and step['gain']) == expected and dev.gain == 0
 
 
 def test_autogain_steps_below_analog_saturation():
@@ -342,12 +450,12 @@ def test_autogain_in_darkness_ends_at_the_highest_gain():
     assert result.gain == 12 and result.limit == 'dim' and dev.gain == 12
 
 
-def test_gain_reference_is_vis_br_when_present():
-    # A filter channel brighter than vis_br does not move the target, only the clip check.
-    names = ['f1_405', 'vis_tl_0', 'vis_br_0', 'vis_br_1']
+def test_gain_reference_is_fd_when_present():
+    # A filter channel brighter than fd does not move the target, only the clip check.
+    names = ['f1_405', 'clear_0', 'fd_0', 'fd_1']
     reading = cap.MiniParReading(names, np.array([9000.0, 300.0, 4000.0, 4100.0]), 'AS7343',
                                  'none', '0x0000', 9, 29, 599)
-    assert reading.gain_ref_name == 'vis_br'
+    assert reading.gain_ref_name == 'fd'
     assert reading.gain_ref == 4100.0
     assert reading.gain_ref_fraction == pytest.approx(4100 / 18000)
     assert reading.peak_fraction == pytest.approx(0.5)
@@ -356,8 +464,8 @@ def test_gain_reference_is_vis_br_when_present():
     assert as7341.gain_ref_name == 'peak' and as7341.gain_ref == 1000.0
 
 
-def test_autogain_aims_vis_br_at_80_percent_like_the_bench():
-    # The bench run: vis_br at 42 % of range at 256x. One step up puts it at 84 %.
+def test_autogain_aims_fd_at_80_percent_like_the_bench():
+    # The bench run: fd at 42 % of range at 256x. One step up puts it at 84 %.
     dev, _ = make_minipar(light=0.42 * 18000 / (256 * TINT_MS))
     result = cap.autogain_minipar(dev, 9)
     assert result.gain == 10
@@ -562,7 +670,10 @@ def test_measure_once_saves_record_and_csv(tmp_path):
     assert record['lr1b_spread'] is not None
     mp = record['minipars'][0]
     assert list(mp['channels']) == AS7343_NAMES
-    assert mp['gain_target'] == 0.8 and mp['gain_ref'] == 'vis_br'
+    assert record['schema'] == 'minipar-capture/2'
+    assert mp['gain_target'] == 0.8 and mp['gain_ref'] == 'fd'
+    assert mp['gain_step']['gain'] == mp['gain'] - 1
+    assert mp['gain_step']['ratio_fd'] == pytest.approx(1.0, abs=1e-3)
     assert 0.47 <= mp['gain_ref_fraction'] < 0.95
     csv_path = tmp_path / 'measurements_AS7343_18ch.csv'
     lines = csv_path.read_text(encoding='utf-8').splitlines()
@@ -572,6 +683,32 @@ def test_measure_once_saves_record_and_csv(tmp_path):
 
     second = session.measure_once(0.02, status=lambda s: None)
     assert second.record['measurement'] == 2
+
+
+def test_failed_gain_step_does_not_cost_the_measurement(tmp_path, monkeypatch):
+    session = make_session(tmp_path)
+
+    def broken(self, gain):
+        if self.n > 3:                              # after auto-gain
+            raise cap.InstrumentError('no answer')
+        return FakeDev._reading(self)
+
+    for dev in session.devices:
+        monkeypatch.setattr(dev, 'set_gain_and_sample', functools.partial(broken, dev))
+        dev.gain, session._gains[dev.label] = 4, 4
+    outcome = session.measure_once(0.01, status=lambda s: None)
+    assert outcome.saved and outcome.record['minipars'][0]['gain_step'] is None
+
+
+def test_coverage_lists_the_bands_still_short(tmp_path, capsys):
+    assert [n for _, _, n in cap.par_coverage([1.9, 2.0, 300.0, 5000.0, None])] == \
+        [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1]
+    text = cap.coverage_text([300.0] * cap.COVERAGE_GOAL)
+    assert '250-500: 10' in text and '250-500' not in text.splitlines()[1]
+    assert '1500-2300' in text.splitlines()[1] and '0-2' not in text.splitlines()[1].split()
+    session = make_session(tmp_path)
+    session._report(session.measure_once(0.01, status=lambda s: None), 0.01)
+    assert '100-250: 1' in capsys.readouterr().out
 
 
 def test_measure_once_retries_once_after_saturation(tmp_path):
@@ -661,7 +798,7 @@ def test_plots_and_summary_render(tmp_path):
     assert list(table.index) == [d.label for d in session.devices] + ['PAR sensor', 'LR1-B']
     assert (table['Status'].iloc[:-1] == 'OK').all()
     assert table.loc['LR1-B', 'Status'] == 'OK, not in the stability check'
-    assert table['Signal'].iloc[0].startswith('vis_br ')
+    assert table['Signal'].iloc[0].startswith('fd ')
     fig = cap.show_plots(outcome.record, outcome.stability, 0.01,
                          [d.label for d in session.devices])
     assert len(fig.axes) == 3
@@ -671,7 +808,7 @@ def test_plots_and_summary_render(tmp_path):
 # openJII
 # =========================================================================================
 
-TABLE = 'minipar_as7343_calibration'
+TABLE = 'miniqin_as7343_calibration'
 
 
 class FakeResp:
@@ -925,6 +1062,23 @@ def test_session_sync_replaces_a_refused_stored_key(tmp_path, monkeypatch, capsy
     assert store['key'] == 'jii_good'
     state = json.loads(cap.sync_state_path(tmp_path).read_text(encoding='utf-8'))
     assert state['uploads'][0]['status'] == 'sent'
+
+
+def test_records_go_to_the_table_of_their_schema(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(cap, '_keyring_get', lambda: 'jii_good')
+    monkeypatch.setattr(cap, 'run_sync', lambda client, records, state, save, out, table_name: (
+        sent.append((table_name, [r['measurement'] for r in records])), save(state)))
+    for record, schema in zip(fake_records(3), ('minipar-capture/1', 'minipar-capture/2',
+                                                'minipar-capture/2')):
+        cap._write_json_atomic(tmp_path / cap.RECORD_SUBDIR /
+                               f"20261201_000000_{record['measurement']:05d}.json",
+                               {**record, 'schema': schema})
+    cap.Session(tmp_path).sync_openjii()
+    assert sent == [('minipar_as7343_calibration', [1]), ('miniqin_as7343_calibration', [2, 3])]
+    for table, _ in sent:
+        state = json.loads(cap.sync_state_path(tmp_path, table).read_text(encoding='utf-8'))
+        assert state['table_name'] == table
 
 
 def test_session_sync_with_a_wrong_typed_key(tmp_path, monkeypatch, capsys):

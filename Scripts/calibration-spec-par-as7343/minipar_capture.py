@@ -14,21 +14,23 @@ Instruments
 
 Measurement
 -----------
-1. Auto-gain. miniPAR exposure is fixed at ATIME 29 / ASTEP 599 (50 ms per cycle, full
-   scale 18 000); only the gain register moves, aiming the AS7343 vis_br output at 80 %
-   of full scale. The LR1-B exposure is tuned with lr1b.autogain to half of its 16-bit
-   range.
+1. Auto-gain. miniPAR exposure is fixed at ATIME 89 / ASTEP 599 (150 ms per cycle, full
+   scale 54 000); only the gain register moves, aiming the AS7343 flicker photodiode (fd_*)
+   at 80 % of full scale. The LR1-B exposure is tuned with lr1b.autogain to half of its
+   16-bit range.
 2. Stability gate. Every instrument is sampled together until the last STABLE_WINDOW
    samples of every miniPAR and of the PAR sensor stay within the tolerance, peak to
    peak. The LR1-B is read in each sample and its last spectrum saved, but it does not
    gate: at long exposures its frames vary 1-2 % while the light holds steady.
-3. Only a stable, unsaturated measurement is written: one JSON record under
+3. Gain step. Each miniPAR is read once more one gain step lower and the ratio is saved:
+   the steps are not exactly x2 (about 3 % off between 4x and 8x on the bench).
+4. Only a stable, unsaturated measurement is written: one JSON record under
    data/measurements/ and one CSV row per miniPAR.
 
 openJII
 -------
-Records are uploaded as JSON to one upload table of one experiment, authenticated with a
-personal API key kept in the OS keychain (Windows Credential Manager). The routes and
+Records are uploaded as JSON to one upload table per record schema, all in one experiment,
+authenticated with a personal API key kept in the OS keychain (Windows Credential Manager). The routes and
 error codes follow the open-jii repo at origin/main of 26 Nov 2026.
 """
 
@@ -90,27 +92,43 @@ BAUD_RATE = 115200
 PRODUCT_NAME = 'MiniPAR'                     # Firmware/include/app/device_config.h
 FRAME_FOOTER = '7A1E3AA1'                    # DEVICE_FRAME_FOOTER, ends every JSON reply
 
-# miniPAR exposure. 30 x 600 steps of 2.78 us = 50.04 ms per cycle: a whole number of
-# lamp flicker periods at 100 Hz and at 120 Hz. The AS7343 runs 3 cycles per read
-# (18-channel SMUX), about 150 ms, well inside the firmware's 1 s read timeout.
-ATIME = 29
+# miniPAR exposure. 90 x 600 steps of 2.78 us = 150.1 ms per cycle: a whole number of lamp
+# flicker periods at 100 Hz and at 120 Hz. The AS7343 runs 3 cycles per read (18-channel
+# SMUX), about 450 ms, inside the firmware's 1 s read timeout. Exposure does not change
+# which light saturates (counts and full scale grow together), it only adds resolution:
+# with fd near full scale f1_405 gets 12 counts in 50 ms and 36 in 150 ms.
+ATIME = 89
 ASTEP = 599
 START_GAIN = 6                               # 32x; only used for the first measurement
 MAX_GAIN = {'AS7343': 12, 'AS7341': 10}      # register limits, commands.cpp
 TICK_MS = 2.78e-3
 
 # miniPAR auto-gain: aim the gain reference at GAIN_TARGET of full scale. On the AS7343
-# the reference is the vis_br_* output, which reads about 30x the filter channels under
-# white light and so sets the highest usable gain. A sensor without it (the AS7341) uses
-# its brightest channel. Gain steps are x2, so the reference lands between about 48 %
-# and 95 % (a reading at GAIN_CLIP_FRACTION or above counts as clipped).
+# the reference is the fd_* output, the flicker photodiode, which reads about 26x the clear
+# channel and so sets the highest usable gain. It must not saturate: on the bench an fd
+# overload of 3.7x raised fz_450 by 10 %, nir by 160 % and f1_405 by 210 %. A sensor without
+# it (the AS7341) uses its brightest channel. Gain steps are about x2, so the reference
+# lands between about 48 % and 95 % (GAIN_CLIP_FRACTION or above counts as clipped).
 GAIN_TARGET = 0.8
-GAIN_REF_PREFIX = 'vis_br'
+GAIN_REF_PREFIX = 'fd_'
 GAIN_CLIP_FRACTION = 0.95                    # at or above this, treat the reading as clipped
 GAIN_NOISE_COUNTS = 30                       # below this the peak is noise, not signal
 GAIN_DOWN_STEPS = 4                          # after a clipped reading (x1/16)
 GAIN_UP_STEPS = 5                            # after a reading in the noise (x32)
 GAIN_MAX_READS = 8
+# A saturated AS7343 channel stops one count short of full scale (17 999 of 18 000).
+SATURATED_FRACTION = 0.99
+
+# The firmware's bring-up names for outputs 5 and 6 of each cycle are wrong. The AS7343
+# datasheet (DS001046 v6-00, CFG20 auto_smux) lists them as 2xVIS, both clear photodiodes
+# as one value, and FD, the flicker photodiode.
+CHANNEL_RENAMES = {'AS7343': {'vis_tl_': 'clear_', 'vis_br_': 'fd_'}}
+
+# Coverage of the dataset, in umol m-2 s-1. The bands between COVERAGE_RANGE are listed as
+# missing until they hold COVERAGE_GOAL measurements.
+PAR_BANDS = (0, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 1500, 2300)
+COVERAGE_RANGE = (2, 2300)
+COVERAGE_GOAL = 10
 
 # Stability gate
 STABLE_WINDOW = 4
@@ -135,13 +153,16 @@ HERE = Path(__file__).resolve().parent
 DATA_DIR = HERE / 'data'
 RECORD_SUBDIR = 'measurements'
 CSV_PENDING_NAME = 'csv_pending.json'        # records whose CSV rows could not be written yet
-SCHEMA = 'minipar-capture/1'
+# 2: channels clear_*/fd_* (were vis_tl_*/vis_br_*), 150 ms exposure, gain_step added.
+SCHEMA = 'minipar-capture/2'
 
 # openJII
 OPENJII_API_URL = 'https://api.openjii.org'
 OPENJII_WEB_URL = 'https://openjii.org/en-US/platform'
 OPENJII_EXPERIMENT_ID = '540abd14-c1bb-4b27-917a-9ba2510ba95c'
-OPENJII_TABLE_NAME = 'minipar_as7343_calibration'
+OPENJII_TABLE_NAME = 'miniqin_as7343_calibration'
+# Records of an older schema keep going to the table that already holds their kind.
+OPENJII_OLD_TABLES = {'minipar-capture/1': 'minipar_as7343_calibration'}
 OPENJII_BATCH_SIZE = 40                      # about 3 MB per upload
 KEYRING_SERVICE, KEYRING_USER = 'openjii', 'api-key'   # same entry as the get-data tool
 
@@ -152,6 +173,10 @@ KEYRING_SERVICE, KEYRING_USER = 'openjii', 'api-key'   # same entry as the get-d
 
 class InstrumentError(RuntimeError):
     """An instrument did not answer as expected. The message says what to do."""
+
+
+class ReplyLost(InstrumentError):
+    """A miniPAR reply did not arrive whole. Asking again is safe and usually works."""
 
 
 class MeasurementRefused(RuntimeError):
@@ -333,13 +358,13 @@ def parse_frame(text, n_expected):
     start = text.find(_FRAME_START)
     end = text.find(FRAME_FOOTER, start + 1) if start >= 0 else -1
     if start < 0 or end < 0:
-        raise InstrumentError('incomplete reply')
+        raise ReplyLost('incomplete reply')
     body = _FIRMWARE_NOISE_RE.sub('', text[start:end]).replace('\r', '').replace('\n', '')
     try:
         data = json.loads(body)
         outputs = data['sample'][0]['set']
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise InstrumentError(f'unreadable reply ({exc})') from None
+        raise ReplyLost(f'unreadable reply ({exc})') from None
     if len(outputs) != n_expected:
         raise InstrumentError(f'expected {n_expected} answers, got {len(outputs)}')
     header = {key: value for key, value in data.items() if key != 'sample'}
@@ -373,13 +398,13 @@ class MiniParReading:
 
     @property
     def gain_ref_name(self):
-        """'vis_br' when the reading has vis_br_* outputs, else 'peak'."""
-        return GAIN_REF_PREFIX if any(n.startswith(GAIN_REF_PREFIX) for n in self.names) \
+        """'fd' when the reading has fd_* outputs, else 'peak'."""
+        return GAIN_REF_PREFIX.rstrip('_') if any(n.startswith(GAIN_REF_PREFIX) for n in self.names) \
             else 'peak'
 
     @property
     def gain_ref(self):
-        """The counts auto-gain aims at GAIN_TARGET: the largest vis_br_*, else the peak."""
+        """The counts auto-gain aims at GAIN_TARGET: the largest fd_*, else the peak."""
         ref = [c for n, c in zip(self.names, self.counts) if n.startswith(GAIN_REF_PREFIX)]
         return float(max(ref)) if ref else self.peak
 
@@ -393,8 +418,20 @@ class MiniParReading:
 
     @property
     def clipped(self):
-        """Firmware flag (analog on the AS7343), or a channel at full scale (digital)."""
-        return self.sat_kind != 'none' or self.peak >= self.full_scale
+        """Firmware flag (analog on the AS7343), or a channel at full scale (digital).
+
+        The counts matter: the AS7343 flag arrives one reading late, so the first
+        saturated reading after a good one says 'none' (seen on firmware 1.06).
+        """
+        return self.sat_kind != 'none' or self.peak_fraction >= SATURATED_FRACTION
+
+
+def channel_name(name, model=''):
+    """What the channel is, from the name the firmware gives it ('vis_br_0' -> 'fd_0')."""
+    for old, new in CHANNEL_RENAMES.get(model, {}).items():
+        if name.startswith(old):
+            return new + name[len(old):]
+    return name
 
 
 def _answer(output, key, who):
@@ -420,16 +457,15 @@ class MiniPar:
     QUIET_S = 0.3            # class attributes so the tests can shorten them
     HANDSHAKE_WAIT_S = 0.3
     OPEN_WAIT_S = 0.3
+    STALL_S = 2.0            # silence that means the rest of a reply is stuck; a read takes 0.5 s
+    RETRIES = 2              # resync and ask again, then reopen the port and ask again
 
     def __init__(self, port, ser=None):
         self.port = port
         self.label = f'miniPAR_{port}'
-        if ser is None:
-            ser = serial.Serial(port, baudrate=BAUD_RATE, timeout=0.1)
-            ser.dtr = False          # keep the ESP32-C3 out of its ROM downloader
-            ser.rts = False
-            time.sleep(self.OPEN_WAIT_S)
-        self.ser = ser
+        self.reopenable = ser is None
+        self.lost_replies = 0
+        self.ser = self._open_port() if ser is None else ser
         try:
             self.ser.write(b'\r\n')  # finish any partial line in the firmware buffer
             self.ser.flush()
@@ -466,6 +502,13 @@ class MiniPar:
 
     # -- transport ------------------------------------------------------------------------
 
+    def _open_port(self):
+        ser = serial.Serial(self.port, baudrate=BAUD_RATE, timeout=0.1)
+        ser.dtr = False              # keep the ESP32-C3 out of its ROM downloader
+        ser.rts = False
+        time.sleep(self.OPEN_WAIT_S)
+        return ser
+
     def _drain(self, max_s=4.0):
         deadline, last = time.monotonic() + max_s, time.monotonic()
         while time.monotonic() < deadline:
@@ -488,20 +531,52 @@ class MiniPar:
 
     def _read_until(self, marker, timeout):
         deadline = time.monotonic() + timeout
+        last = time.monotonic()
         buf = bytearray()
         while True:
             waiting = self.ser.in_waiting
             chunk = self.ser.read(waiting if waiting else 1)
             if chunk:
                 buf += chunk
+                last = time.monotonic()
                 if marker in buf:
                     return buf.decode(errors='ignore')
-            if time.monotonic() > deadline:
-                raise InstrumentError(f'{self.label} on {self.port} did not answer within '
-                                      f'{timeout:.0f} s')
+            elif time.monotonic() - last > self.STALL_S or time.monotonic() > deadline:
+                raise ReplyLost(f'{self.label} on {self.port} stopped in the middle of an '
+                                'answer' if buf else
+                                f'{self.label} on {self.port} did not answer')
+
+    def _resync(self, reopen):
+        """Get the miniPAR and this computer back in step after a lost reply."""
+        try:
+            if reopen and self.reopenable:
+                self.ser.close()
+                self.ser = self._open_port()
+            self._handshake()
+            self._drain()
+        except (OSError, serial.SerialException) as exc:
+            raise InstrumentError(
+                f'{self.label} on {self.port} stopped answering ({exc}). Check its USB cable, '
+                'then run the Connect cell again.') from None
 
     def query(self, labels, timeout=None):
-        """Run `labels` as one JSON-mode frame; returns (header, [answer per label])."""
+        """Run `labels` as one JSON-mode frame; returns (header, [answer per label]).
+
+        About one reply in 90 gets stuck halfway in the miniPAR's USB output (measured on
+        firmware 1.06) and only leaves with the next one, after which every answer is one
+        behind. So a lost reply is followed by a resync and the same question again. All
+        commands used here set an absolute value or read, so repeating them is harmless.
+        """
+        for attempt in range(self.RETRIES + 1):
+            try:
+                return self._query_once(labels, timeout)
+            except ReplyLost:
+                self.lost_replies += 1
+                if attempt == self.RETRIES:
+                    raise
+                self._resync(reopen=attempt > 0)
+
+    def _query_once(self, labels, timeout=None):
         frame = json.dumps([{'set': [{'label': label} for label in labels]}],
                            separators=(',', ':'))
         timeout = 3.0 + 1.2 * len(labels) if timeout is None else timeout
@@ -517,7 +592,7 @@ class MiniPar:
         try:
             return parse_frame(text, len(labels))
         except InstrumentError as exc:
-            raise InstrumentError(f'{self.label}: {exc}') from None
+            raise type(exc)(f'{self.label}: {exc}') from None
 
     # -- commands -------------------------------------------------------------------------
 
@@ -534,9 +609,11 @@ class MiniPar:
         channels = spec.get('channels') or {}
         if not channels:
             raise InstrumentError(f'{self.label}: the reading has no channels')
+        model = str(spec.get('model', self.model))
         return MiniParReading(
-            names=list(channels), counts=np.array([float(v) for v in channels.values()]),
-            model=str(spec.get('model', self.model)), sat_kind=str(spec.get('sat_kind', 'none')),
+            names=[channel_name(name, model) for name in channels],
+            counts=np.array([float(v) for v in channels.values()]),
+            model=model, sat_kind=str(spec.get('sat_kind', 'none')),
             sat_mask=str(spec.get('sat_mask', '')), gain=int(status['gain']),
             atime=int(status['atime']), astep=int(status['astep']))
 
@@ -569,9 +646,16 @@ class MiniPar:
         return self._reading(outputs[0], outputs[1])
 
     def set_gain_and_sample(self, gain):
-        _, outputs = self.query([f'spec_set_gain,{int(gain)}', 'spec_raw', 'spec_status'])
+        """Set the gain and read twice; the second reading is returned.
+
+        The AS7343 saturation flag describes the reading before. Straight after a gain
+        change it therefore still reports the old gain: a single read here made auto-gain
+        refuse ordinary light as 'Too bright' at 0.5x.
+        """
+        _, outputs = self.query([f'spec_set_gain,{int(gain)}', 'spec_raw', 'spec_raw',
+                                 'spec_status'])
         _answer(outputs[0], 'spectrometer_config', self.label)
-        reading = self._reading(outputs[1], outputs[2])
+        reading = self._reading(outputs[2], outputs[3])
         if reading.gain != int(gain):
             raise InstrumentError(f'{self.label}: asked for gain {gain}, device reports '
                                   f'{reading.gain}')
@@ -732,7 +816,7 @@ def _ideal_gain(reading):
 
 
 def autogain_minipar(dev, start_gain):
-    """Move only the gain until the gain reference (vis_br) sits near GAIN_TARGET.
+    """Move only the gain until the gain reference (fd) sits near GAIN_TARGET.
 
     Below the 16-bit cap, counts / full scale depend on light x gain and not on the
     exposure, so the gain is the lever. One gain step is x2, so a single correction of
@@ -757,8 +841,10 @@ def autogain_minipar(dev, start_gain):
         if _gain_clipped(reading):
             if gain == 0:
                 raise MeasurementRefused(
-                    f'Too bright for {dev.label}, even at the lowest gain (0.5x). Dim the '
-                    'light or put a neutral-density filter over the sensors.')
+                    f'Too bright for {dev.label}, even at the lowest gain (0.5x): '
+                    f'{reading.names[int(np.argmax(reading.counts))]} reads '
+                    f'{reading.peak_fraction:.0%} of full scale. Dim the light or put a '
+                    'neutral-density filter over the sensors.')
             ceiling = min(ceiling, gain)
             best = _best_gain(seen)
             nxt = _ideal_gain(seen[best]) if best is not None else gain - GAIN_DOWN_STEPS
@@ -779,6 +865,38 @@ def autogain_minipar(dev, start_gain):
         reading = dev.set_gain_and_sample(best)
         reads += 1
     return GainResult(dev.label, best, reading, reads, _gain_limit(reading, max_gain, ceiling))
+
+
+def measure_gain_step(dev, counts):
+    """The real size of one gain step, from a reading one step away under the same light.
+
+    `counts` are the channel medians of the stable window, in the order of the reading. The
+    neighbour is read and then the original gain again; the two readings at the original
+    gain are averaged so a slow change of the light cancels. Returns what goes into the
+    record, or None if it could not be measured: this never costs a measurement.
+    """
+    gain = dev.gain
+    other = gain - 1 if gain > 0 else gain + 1
+    try:
+        low = dev.set_gain_and_sample(other)
+        back = dev.set_gain_and_sample(gain)
+    except InstrumentError:
+        return None
+    if low.clipped or back.clipped:         # gain 0 with the reference above half of range
+        return None
+    here = (np.asarray(counts, dtype=float) + back.counts) / 2
+    expected = gain_multiplier(gain) / gain_multiplier(other)
+
+    def ratio(prefix):
+        mask = np.array([n.startswith(prefix) for n in low.names])
+        top, bottom = float(here[mask].sum()), float(low.counts[mask].sum())
+        return round(top / bottom / expected, 5) if bottom > 0 else None
+
+    total = float(np.sum(counts))
+    return {'gain': other, 'gain_x': gain_multiplier(other),
+            'ratio_fd': ratio(GAIN_REF_PREFIX), 'ratio_clear': ratio('clear_'),
+            'drift': _finite_or_none(back.total / total - 1 if total > 0 else None, 5),
+            'channels': {name: float(v) for name, v in zip(low.names, low.counts)}}
 
 
 def _best_gain(seen):
@@ -970,15 +1088,24 @@ def _finite_or_none(value, digits=None):
     return round(value, digits) if digits is not None else value
 
 
-def build_record(stab, devices, lr1b_ref, stable_tol, note, measurement):
-    """The complete description of one measurement: what is saved and what goes to openJII."""
+def window_median(readings):
+    """Median counts per channel over the readings of one stability window."""
+    return np.median(np.vstack([r.counts for r in readings]), axis=0)
+
+
+def build_record(stab, devices, lr1b_ref, stable_tol, note, measurement, gain_steps=None):
+    """The complete description of one measurement: what is saved and what goes to openJII.
+
+    `gain_steps` maps a miniPAR label to measure_gain_step()'s result.
+    """
+    gain_steps = gain_steps or {}
     by_label = {d.label: d for d in devices}
     minipars = []
     for label, readings in stab.minipar_window.items():
         if not readings:
             continue
         dev, last = by_label[label], readings[-1]
-        median = np.median(np.vstack([r.counts for r in readings]), axis=0)
+        median = window_median(readings)
         peak = float(median.max())
         ref = MiniParReading(last.names, median, last.model, last.sat_kind, last.sat_mask,
                              last.gain, last.atime, last.astep)
@@ -993,6 +1120,7 @@ def build_record(stab, devices, lr1b_ref, stable_tol, note, measurement):
             'gain_ref_fraction': round(ref.gain_ref_fraction, 4),
             'sat_kind': last.sat_kind, 'sat_mask': last.sat_mask,
             'spread': _finite_or_none(stab.spreads.get(label), 5),
+            'gain_step': gain_steps.get(label),
             'channels': {name: float(v) for name, v in zip(last.names, median)},
         })
 
@@ -1087,12 +1215,34 @@ def load_records(data_dir):
     return records
 
 
+def par_coverage(pars):
+    """[(low, high, count)] per PAR band; the last band has no upper end."""
+    edges = list(PAR_BANDS) + [math.inf]
+    values = [float(v) for v in pars if v is not None and math.isfinite(float(v))]
+    return [(lo, hi, sum(lo <= v < hi for v in values)) for lo, hi in zip(edges, edges[1:])]
+
+
+def coverage_text(pars):
+    """Two lines for the operator: measurements per PAR band, and the bands still short."""
+    def name(lo, hi):
+        return f'{lo:g}-{hi:g}' if math.isfinite(hi) else f'>{lo:g}'
+
+    bands = par_coverage(pars)
+    text = 'Measurements per PAR band (umol m-2 s-1): ' + ', '.join(
+        f'{name(lo, hi)}: {n}' for lo, hi, n in bands)
+    short = [name(lo, hi) for lo, hi, n in bands
+             if lo >= COVERAGE_RANGE[0] and hi <= COVERAGE_RANGE[1] and n < COVERAGE_GOAL]
+    return text + '\n' + (f'Fewer than {COVERAGE_GOAL} in: {", ".join(short)}.' if short else
+                          f'Every band from {COVERAGE_RANGE[0]} to {COVERAGE_RANGE[1]} has at '
+                          f'least {COVERAGE_GOAL}.')
+
+
 CSV_COLUMNS = ['measurement', 'measurement_uid', 'timestamp', 'note', 'stable_tol',
                'tia_par', 'lr1b_exposure_ms', 'lr1b_peak_counts', 'lr1b_peak_nm',
                'lr1b_peak_fraction', 'miniPAR', 'mac', 'port', 'firmware', 'sensor', 'gain',
                'gain_x', 'atime', 'astep', 'tint_ms', 'full_scale', 'peak_fraction',
                'gain_target', 'gain_ref_fraction', 'sat_kind', 'sat_mask', 'spread',
-               'record_file']
+               'gain_step_ratio', 'record_file']
 
 
 def _csv_header(path):
@@ -1135,6 +1285,7 @@ def append_csv(record, data_dir, record_file):
             'gain_target': mp.get('gain_target'),             # absent in older records
             'gain_ref_fraction': mp.get('gain_ref_fraction'),
             'sat_kind': mp['sat_kind'], 'sat_mask': mp['sat_mask'], 'spread': mp['spread'],
+            'gain_step_ratio': (mp.get('gain_step') or {}).get('ratio_fd'),
             'record_file': record_file,
         }
         row.update(mp['channels'])
@@ -1383,8 +1534,8 @@ def summary_table(record, stab, tol, limits=None):
             status = 'OK, dim (highest gain)'
         elif status == 'OK' and limits.get(mp['label']) == 'capped':
             status = 'OK, low signal (a higher gain saturates)'
-        if mp.get('gain_ref') == GAIN_REF_PREFIX:
-            signal = f"{GAIN_REF_PREFIX} {mp['gain_ref_fraction']:.0%} of range"
+        if mp.get('gain_ref') == GAIN_REF_PREFIX.rstrip('_'):
+            signal = f"{mp['gain_ref']} {mp['gain_ref_fraction']:.0%} of range"
         else:
             signal = f"peak {mp['peak_fraction']:.0%} of range"
         rows.append({'Instrument': mp['label'], 'Setting': f"gain {mp['gain_x']:g}x",
@@ -1420,22 +1571,35 @@ _DELIVERED = {'sent', 'processing', 'completed'}
 _RESEND_AFTER = {'transfer_interrupted', 'UPLOAD_TRANSFER_INTERRUPTED'}
 
 
-def sync_state_path(data_dir):
+def table_for(record):
+    """The openJII table a record belongs to, from its schema."""
+    return OPENJII_OLD_TABLES.get(record.get('schema'), OPENJII_TABLE_NAME)
+
+
+def records_by_table(records):
+    """{table name: its records}, older tables first."""
+    tables = {name: [] for name in (*OPENJII_OLD_TABLES.values(), OPENJII_TABLE_NAME)}
+    for record in records:
+        tables[table_for(record)].append(record)
+    return {name: group for name, group in tables.items() if group}
+
+
+def sync_state_path(data_dir, table_name=OPENJII_TABLE_NAME):
     """One sync file per experiment and table, so changing either starts a fresh record."""
-    return Path(data_dir) / f'openjii_sync_{OPENJII_TABLE_NAME}_{OPENJII_EXPERIMENT_ID[:8]}.json'
+    return Path(data_dir) / f'openjii_sync_{table_name}_{OPENJII_EXPERIMENT_ID[:8]}.json'
 
 
-def load_sync_state(data_dir):
-    path = sync_state_path(data_dir)
+def load_sync_state(data_dir, table_name=OPENJII_TABLE_NAME):
+    path = sync_state_path(data_dir, table_name)
     if not path.exists():
-        return {'experiment_id': OPENJII_EXPERIMENT_ID, 'table_name': OPENJII_TABLE_NAME,
+        return {'experiment_id': OPENJII_EXPERIMENT_ID, 'table_name': table_name,
                 'upload_table_id': None, 'uploads': []}
     with open(path, encoding='utf-8') as handle:
         return json.load(handle)
 
 
-def save_sync_state(state, data_dir):
-    _write_json_atomic(sync_state_path(data_dir), state, compact=False)
+def save_sync_state(state, data_dir, table_name=OPENJII_TABLE_NAME):
+    _write_json_atomic(sync_state_path(data_dir, table_name), state, compact=False)
 
 
 def _resendable(entry):
@@ -1747,17 +1911,23 @@ class Session:
         self.ready = False
         self._gains = {}                    # label -> gain of the previous measurement
         self.saved_this_session = 0
+        self._pars = []                     # tia_par of every saved measurement
 
     # -- status ---------------------------------------------------------------------------
 
     def describe(self):
         records = load_records(self.data_dir)
-        try:
-            left = len(not_in_openjii(records, load_sync_state(self.data_dir)))
-        except (OSError, ValueError):
-            left = len(records)
+        self._pars = [r.get('tia_par') for r in records]
+        left = 0
+        for table, group in records_by_table(records).items():
+            try:
+                left += len(not_in_openjii(group, load_sync_state(self.data_dir, table)))
+            except (OSError, ValueError):
+                left += len(group)
         print(f'Code loaded. Data folder: {self.data_dir}')
         print(f'{len(records)} measurement(s) saved so far, {left} not in openJII yet.')
+        if records:
+            print(coverage_text(self._pars))
         if LR1B is None:
             print(f'Warning: the LR1-B driver could not load ({LR1B_IMPORT_ERROR}). Install '
                   'hidapi with  %pip install hidapi  and restart the kernel to use the LR1-B.')
@@ -1948,6 +2118,13 @@ class Session:
                     'or attenuate the LR1-B input.')
         return limits
 
+    def _gain_steps(self, stab):
+        """{label: measure_gain_step()} for every miniPAR, read concurrently."""
+        with ThreadPoolExecutor(max_workers=len(self.devices)) as pool:
+            return _gather({d.label: pool.submit(measure_gain_step, d,
+                                                 window_median(stab.minipar_window[d.label]))
+                            for d in self.devices})
+
     def measure_once(self, stable_tol, note='', status=print):
         stab, limits = None, {}
         for attempt in range(1 + SATURATION_RETRIES):
@@ -1961,8 +2138,13 @@ class Session:
             if stab.clipped_by is None:
                 break
 
+        gain_steps = {}
+        if stab.stable and stab.clipped_by is None:
+            status('Stable. Measuring the gain step...')
+            gain_steps = self._gain_steps(stab)
         measurement = next_measurement_number(self.data_dir)
-        record = build_record(stab, self.devices, self.lr1b, stable_tol, note, measurement)
+        record = build_record(stab, self.devices, self.lr1b, stable_tol, note, measurement,
+                              gain_steps)
         if stab.clipped_by is not None:
             return Outcome(False, f'{stab.clipped_by} saturated twice: the light got brighter '
                                   'during the measurement. Type y to try again.',
@@ -1976,6 +2158,7 @@ class Session:
                            record, stab, limits=limits)
         path = save_record(record, self.data_dir)
         self.saved_this_session += 1
+        self._pars.append(record['tia_par'])
         csv_note = self._write_csv(record, path.name)
         return Outcome(True, '', record, stab, path, limits, csv_note)
 
@@ -2072,6 +2255,7 @@ class Session:
         if outcome.saved:
             print(f"Saved measurement {outcome.record['measurement']} "
                   f'({RECORD_SUBDIR}/{outcome.path.name}).')
+            print(coverage_text(self._pars))
             if outcome.csv_note:
                 print(f'Warning: {outcome.csv_note}')
         else:
@@ -2088,10 +2272,14 @@ class Session:
         if not records:
             print('No measurements saved yet, nothing to send.')
             return
-        state = load_sync_state(self.data_dir)
-        if not not_in_openjii(records, state) and not any(
-                u.get('status') in ('sent', 'processing', 'sending')
-                for u in state.get('uploads', [])):
+        work = []                           # (table, its records, its sync state)
+        for table, group in records_by_table(records).items():
+            state = load_sync_state(self.data_dir, table)
+            if not_in_openjii(group, state) or any(
+                    u.get('status') in ('sent', 'processing', 'sending')
+                    for u in state.get('uploads', [])):
+                work.append((table, group, state))
+        if not work:
             print(f'All {len(records)} measurement(s) are already in openJII.')
             return
 
@@ -2104,8 +2292,11 @@ class Session:
                 return
             client = OpenJII(key)
             try:
-                run_sync(client, records, state,
-                         lambda s: save_sync_state(s, self.data_dir), out=print)
+                for table, group, state in work:
+                    print(f'Table {table}:')
+                    run_sync(client, group, state,
+                             lambda s, name=table: save_sync_state(s, self.data_dir, name),
+                             out=print, table_name=table)
             except KeyRejected:
                 if typed:
                     print('openJII refused this key: it may be mistyped, expired or revoked. '
