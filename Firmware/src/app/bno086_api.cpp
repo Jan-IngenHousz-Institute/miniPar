@@ -226,6 +226,17 @@ bool Bno086Sensor::begin() {
   // pins (SCK=GPIO4) and take over the I2C SCL line.
   SPI.begin(BNO086_SPI_SCK_PIN, BNO086_SPI_MISO_PIN, BNO086_SPI_MOSI_PIN, BNO086_SPI_CS_PIN);
 
+  // Deselect the BNO and set SCK to its mode-3 idle level (high) before the
+  // first real transaction. The ESP32-C3 core applies a new clock polarity
+  // only when a transfer starts, i.e. after CS is already low, which gave the
+  // first BNO packet after boot an extra SCK edge and a garbled first byte: on
+  // rev 1.4 the soft reset was lost and init failed until bno_reset.
+  pinMode(BNO086_SPI_CS_PIN, OUTPUT);
+  digitalWrite(BNO086_SPI_CS_PIN, HIGH);
+  SPI.beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE3));
+  SPI.transfer(0xFF); // CS high: the BNO ignores this byte
+  SPI.endTransaction();
+
   // Where NRST is wired (rev 1.4), start from a hardware reset. PS0/WAKE is
   // already high, so the BNO comes back up in SPI mode.
   if (s_reset_pin >= 0) g_diag.nrst_int_ms = pulseNrst();
