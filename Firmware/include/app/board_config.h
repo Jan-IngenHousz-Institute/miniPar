@@ -11,11 +11,13 @@
 // board needs; it changes only when a chip or connector moves to another ESP
 // pin. The firmware picks pins by the interface alone, never by the tag.
 //
-// Nothing stored: interface 1 (PCB rev 1.3), so units already in the field keep
-// working. An interface this firmware doesn't know (a newer board running older
-// firmware): the board-specific pins are left alone and the BNO is not started.
+// Nothing stored: interface 2 (PCB rev 1.4), the current board. Rev 1.3 units
+// mostly have no BNO fitted; on one that does, store interface 1
+// (set_board,miniPar-rev1.3,1). An interface this firmware doesn't know (a
+// newer board running older firmware): the board-specific pins are left alone
+// and the BNO is not started.
 
-constexpr uint8_t kBoardInterfaceDefault = 1;
+constexpr uint8_t kBoardInterfaceDefault = 2;
 constexpr size_t  kBoardTagMaxLen        = 31;
 
 // The pins that differ between interfaces. -1 = not wired to the ESP.

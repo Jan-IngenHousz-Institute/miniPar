@@ -50,7 +50,7 @@
 // The interface number changes only when a chip or connector moves to another
 // ESP pin; BOM-only and layout-only revisions keep it. Each unit stores its
 // interface at bring-up (set_board,<tag>,<interface>; see board_config.h). A
-// unit with nothing stored runs interface 1. The table is in board_config.cpp.
+// unit with nothing stored runs interface 2. The table is in board_config.cpp.
 
 // Interface 1 = PCB rev 1.3. BNO NRST only goes to jumper JP3 + R15, not to
 // the ESP, so the firmware can't hardware-reset the chip (-1).

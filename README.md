@@ -16,7 +16,7 @@ Commands are sent as plain text terminated with `\n`. JSON mode is also supporte
     - Example: `set_board,miniPar-rev1.4,2`, once per unit at bring-up. Persisted to NVS; **applies after the next reboot**.
     - `<tag>`: the hardware release the unit was built from (1-31 characters of `A-Z a-z 0-9 . - _`). `<interface>`: the firmware interface from that release's `NOTES.md`, 1-255.
     - Response: `stored,tag=miniPar-rev1.4,interface=2,known=1,reboot to apply` (plain) / `{"board":{"stored":{"tag":"miniPar-rev1.4","interface":2,"known":true},"applies":"after_reboot"}}` (JSON). Errors: `bad_tag`, `bad_interface`, `missing_args`, `store_failed`.
-    - The firmware picks its pin map by the interface only. Interface `1` = PCB rev 1.3, `2` = PCB rev 1.4; a unit with nothing stored runs `1`. An interface this firmware doesn't know (`known=0`) leaves the BNO pins alone and doesn't start the BNO.
+    - The firmware picks its pin map by the interface only. Interface `1` = PCB rev 1.3, `2` = PCB rev 1.4; a unit with nothing stored runs `2`. A rev 1.3 unit with a BNO fitted needs `set_board,miniPar-rev1.3,1`. An interface this firmware doesn't know (`known=0`) leaves the BNO pins alone and doesn't start the BNO.
 * `get_board`
     - Response: `tag=miniPar-rev1.4,interface=2,stored=1,known=1,bno_int_pin=0,bno_reset_pin=9` (plain) / `{"board":{"tag":"miniPar-rev1.4","interface":2,"stored":true,"known":true,"bno_int_pin":0,"bno_reset_pin":9}}` (JSON). Shows the values in use since boot.
 * `reboot`
